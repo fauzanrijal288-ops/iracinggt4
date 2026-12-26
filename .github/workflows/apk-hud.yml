@@ -154,7 +154,7 @@ jobs:
                   const float a0 = kPi * 1.06f, span = kPi * 1.88f; // open at the bottom
                   arc(cx, cy, 25, 29, a0, a0 + span, lite);
                   arc(cx, cy, 25, 29, a0, a0 + span * rev, rev >= 0.96f ? red : rev >= 0.85f ? gold : lime);
-                  text(big, cx, cy + 14, white, s.gear < 0 ? "R" : s.gear == 0 ? "N" : std::to_string(s.gear), kCentered);
+                  text(big, cx, cy + 5, white, s.gear < 0 ? "R" : s.gear == 0 ? "N" : std::to_string(s.gear), kCentered);
                   const float lit = std::clamp((rev - 0.7f) / 0.27f, 0.0f, 1.0f) * 12;
                   for (int i = 0; i < 12; ++i)
                       dot(cx + 45 + 10.0f * float(i), cy - 22, 3.2f, float(i) < lit ? (i < 6 ? lime : i < 9 ? gold : red) : lite);
@@ -231,19 +231,33 @@ jobs:
                   text(tiny, bx + 25, by + 16, white, fmt("%.1f m/s", s.wind_speed));
               }
 
-          // Radar: only while a car is close (s.radar: + right, + ahead, in metres).
-              bool near = false;
-              for (const HudState::Blip& c : s.radar) near = near || c.x * c.x + c.z * c.z < 10.0f * 10.0f;
-              if (near) {
-                  const float cx = 320, cy = bottom - 142, k = 4.2f; // canvas units a metre
-                  dot(cx, cy, 46, Col{0, 0, 0, 0.4f});
-                  box(cx - 4, cy - 9.5f, 8, 19, pure);
-                  for (const HudState::Blip& c : s.radar) {
-                      if (c.x * c.x + c.z * c.z >= 10.0f * 10.0f) continue;
-                      const bool beside = std::fabs(c.z) < 4.8f && std::fabs(c.x) < 4.0f;
-                      box(cx + c.x * k - 4, cy - c.z * k - 9.5f, 8, 19, beside ? red : gold);
-                  }
-              }
+          // Radar (top middle, under the buttons): always shown, see-through; the shown car's nose up.
+          {
+              const float cx = 320, cy = head + 112, R = 46, m = R / 12.0f;
+              dot(cx, cy, R, Col{0, 0, 0, 0.22f});
+              for (const float side_of : {-1.0f, 1.0f}) // an orange glow toward a car alongside
+                  for (const HudState::Blip& c : s.radar)
+                      if (c.x * side_of > 1.0f && std::fabs(c.x) < 6.0f && std::fabs(c.z) < 5.0f) {
+                          const float mid = side_of * kPi / 2;
+                          std::vector<SDL_Vertex> v;
+                          for (int i = 0; i < 16; ++i) {
+                              const float p = mid - 0.9f + 1.8f * float(i) / 16, q = mid - 0.9f + 1.8f * float(i + 1) / 16;
+                              v.insert(v.end(), {vertex(cx, cy, 255, 110, 20, 0.70f * o),
+                                                 vertex(cx + R * std::sin(p), cy - R * std::cos(p), 255, 110, 20, 0.12f * o),
+                                                 vertex(cx + R * std::sin(q), cy - R * std::cos(q), 255, 110, 20, 0.12f * o)});
+                          }
+                          triangles(v);
+                          break;
+                      }
+              const Col line{255, 255, 255, 0.22f};
+              arc(cx, cy, R - 0.8f, R, 0, 2 * kPi, line);
+              arc(cx, cy, R * 0.55f - 0.7f, R * 0.55f, 0, 2 * kPi, line);
+              box(cx - R, cy - 0.4f, 2 * R, 0.8f, line);
+              box(cx - 0.4f, cy - R, 0.8f, 2 * R, line);
+              box(cx - 2.8f, cy - 6.5f, 5.6f, 13, Col{255, 255, 255, 0.9f}); // the shown car
+              for (const HudState::Blip& c : s.radar)
+                  if (c.x * c.x + c.z * c.z < 11.0f * 11.0f) box(cx + c.x * m - 2.8f, cy - c.z * m - 6.5f, 5.6f, 13, Col{210, 210, 215, 0.75f});
+          }
           }
 
           '''
