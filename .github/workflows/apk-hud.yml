@@ -284,6 +284,139 @@ jobs:
           j = t.index('// The course map with the cars on it', i)
           open(c, 'w').write(t[:i] + NEW + t[j:])
           CMRT
+      - name: Race engineer
+        run: |
+          python3 <<'ENG'
+          def sub(f, old, new):
+              t = open(f).read()
+              assert t.count(old) == 1, (f, old, t.count(old))
+              open(f, 'w').write(t.replace(old, new))
+
+          r = 'src/gt4r/app/screen_race.cpp'
+          j = 'android/app/src/main/java/org/gt4revisited/gt4r/Spotter.java'
+
+          # Engineer messages wait their turn; the spotter's calls still cut in at once.
+          sub(j, 'if (ready && !words.isEmpty()) tts.speak(words, TextToSpeech.QUEUE_FLUSH, null, "spotter");',
+                 'boolean add = words.startsWith("+");\n            if (ready && !words.isEmpty()) tts.speak(add ? words.substring(1) : words, add ? TextToSpeech.QUEUE_ADD : TextToSpeech.QUEUE_FLUSH, loud, "spotter");')
+
+          # A louder voice: the speech plays in its own audio session with a loudness boost (where the phone's voice allows it).
+          sub(j, 'import android.speech.tts.TextToSpeech;\n', 'import android.content.Context;\nimport android.media.AudioManager;\nimport android.media.audiofx.LoudnessEnhancer;\nimport android.os.Bundle;\nimport android.speech.tts.TextToSpeech;\n')
+          sub(j, '    private static boolean ready;\n', '    private static boolean ready;\n    private static Bundle loud;\n    private static LoudnessEnhancer booster;\n')
+          sub(j, '                tts = new TextToSpeech(', '''                loud = new Bundle();
+                          try {
+                              AudioManager audio = (AudioManager) activity.getSystemService(Context.AUDIO_SERVICE);
+                              int session = audio.generateAudioSessionId();
+                              booster = new LoudnessEnhancer(session);
+                              booster.setTargetGain(900); // millibels: +9 dB
+                              booster.setEnabled(true);
+                              loud.putInt(TextToSpeech.Engine.KEY_PARAM_SESSION_ID, session);
+                          } catch (Exception e) {
+                              booster = null; // no boost on this phone: the voice at its usual level
+                          }
+                          tts = new TextToSpeech(''')
+
+          sub(r, 'spotter_say(said == 3 ? "Three wide" : said == 1 ? "Car left" : said == 2 ? "Car right" : "Clear");\n}\n', r'''spotter_say(said == 3 ? "Three wide" : said == 1 ? "Car left" : said == 2 ? "Car right" : "Clear");
+          }
+
+          std::string engineer_time(long long ms) {
+              char b[64];
+              if (ms >= 60000)
+                  std::snprintf(b, sizeof b, "%d minute%s %.1f", int(ms / 60000), ms >= 120000 ? "s" : "", double(ms % 60000) / 1000.0);
+              else
+                  std::snprintf(b, sizeof b, "%.1f seconds", double(ms) / 1000.0);
+              return b;
+          }
+
+          std::string engineer_gap(float s) {
+              char b[32];
+              std::snprintf(b, sizeof b, "%.1f", std::fabs(s));
+              return b;
+          }
+
+          // Sectors are thirds of the lap by distance. `front`, `back`: the cars one place ahead and behind.
+          struct EngineerNow {
+              int lap = 0, place = 0;
+              float progress = -1; // 0..1 of the lap (-1: a course without laps)
+              long long lap_ms = -1, last_ms = -1;
+              double run_time = 0;
+              bool has_front = false, has_back = false;
+              std::string front_name;
+              float front_gap = 0, back_gap = 0;
+          };
+
+          void engineer_update(const EngineerNow& n) {
+              static int next = 1, lap = 0, said_place = 0;
+              static long long mark1 = -1, mark2 = -1, last = -1;
+              static double previous = 1e30;
+              static Uint64 changed = 0;
+              static int seen_place = 0;
+              if (n.run_time < previous || n.lap < lap) { // a new race or a restart
+                  next = 1, mark1 = mark2 = -1, last = n.last_ms, said_place = seen_place = n.place;
+              }
+              previous = n.run_time, lap = n.lap;
+              const std::string ahead = n.has_front ? " Car ahead, " + n.front_name + ", gap " + engineer_gap(n.front_gap) + "." : "";
+              const std::string behind = n.has_back ? " Car behind, gap " + engineer_gap(n.back_gap) + "." : "";
+
+              // The lap: its third sector, its time, the place and the cars around.
+              if (n.last_ms > 0 && n.last_ms != last) {
+                  std::string words = "+";
+                  if (mark2 > 0 && n.last_ms > mark2) words += "Sector three, " + engineer_time(n.last_ms - mark2) + ". ";
+                  words += "Lap time, " + engineer_time(n.last_ms) + ". Position " + std::to_string(n.place) + "." + ahead + behind;
+                  spotter_say(words.c_str());
+                  last = n.last_ms, next = 1, mark1 = mark2 = -1, said_place = seen_place = n.place;
+                  return;
+              }
+
+              // Sectors one and two, as their lines are passed.
+              if (n.progress >= 0 && n.lap_ms > 3000) {
+                  const float line = float(next) / 3.0f;
+                  if (next <= 2 && n.progress >= line && n.progress < line + 0.1f) {
+                      std::string words = "+";
+                      if (next == 1) {
+                          mark1 = n.lap_ms;
+                          words += "Sector one, " + engineer_time(mark1) + "." + ahead;
+                      } else {
+                          mark2 = n.lap_ms;
+                          if (mark1 > 0) words += "Sector two, " + engineer_time(mark2 - mark1) + ".";
+                          words += behind;
+                      }
+                      if (words.size() > 1) spotter_say(words.c_str());
+                      ++next;
+                  }
+              }
+
+              // A change of place, once it has held for 1.5 seconds: the new car ahead.
+              const Uint64 ms = SDL_GetTicks();
+              if (n.place != seen_place) seen_place = n.place, changed = ms;
+              if (seen_place != said_place && ms - changed > 1500) {
+                  said_place = seen_place;
+                  std::string words = "+Position " + std::to_string(n.place) + ".";
+                  words += n.place == 1 ? std::string(" You are leading.") + behind : ahead;
+                  spotter_say(words.c_str());
+              }
+          }
+          ''')
+
+          # The race's figures for the engineer, once the lap's times are filled in.
+          mark = '        h.best_ms = flow.car(target).best_lap_ms, h.last_ms = flow.car(target).last_lap_ms;\n'
+          sub(r, mark, mark + '''        if (!h.replay && !watched_ && !menu_scene_ && target == 0 && target < cars.size()) {
+                      EngineerNow n;
+                      n.lap = h.lap, n.place = h.place, n.lap_ms = h.lap_ms, n.last_ms = h.last_ms;
+                      n.run_time = world_->run_time();
+                      if (const float length = world_->lap_length(); length > 100 && h.laps > 0)
+                          n.progress = std::clamp(cars[target].course_v / length, 0.0f, 1.0f);
+                      for (const HudState::Rel& c : h.relative) {
+                          if (c.me) continue;
+                          if (c.place == h.place - 1) n.has_front = true, n.front_name = c.name, n.front_gap = c.gap;
+                          if (c.place == h.place + 1) n.has_back = true, n.back_gap = c.gap;
+                      }
+                      engineer_update(n);
+                  }
+          ''')
+
+          t = open(r).read()
+          open(r, 'w').write('#include <cmath>\n#include <cstdio>\n#include <string>\n' + t)
+          ENG
       - uses: actions/cache@v4
         with:
           path: ~/.android/debug.keystore
