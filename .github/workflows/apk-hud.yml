@@ -315,104 +315,183 @@ jobs:
                           }
                           tts = new TextToSpeech(''')
 
-          sub(r, 'spotter_say(said == 3 ? "Three wide" : said == 1 ? "Car left" : said == 2 ? "Car right" : "Clear");\n}\n', r'''spotter_say(said == 3 ? "Three wide" : said == 1 ? "Car left" : said == 2 ? "Car right" : "Clear");
+          h = 'src/gt4r/app/race_hud.h'
+          c = 'src/gt4r/app/race_hud.cpp'
+          sub(h, 'float wind_x = 0, wind_z = 0, wind_speed = 0;', 'float wind_x = 0, wind_z = 0, wind_speed = 0;\n    long long sector_ms[3] = {-1, -1, -1};\n    int sector_mark[3] = {0, 0, 0}; // 1 faster than the best so far, 2 slower')
+
+          sub(r, 'void spotter_update(int now) {', 'bool engineer_finished = false;\nvoid spotter_update(int now) {')
+          sub(r, 'spotter_say(said == 3 ? "Three wide" : said == 1 ? "Car left" : said == 2 ? "Car right" : "Clear");\n}\n', r'''if (!engineer_finished) spotter_say(said == 3 ? "Three wide" : said == 1 ? "Car left" : said == 2 ? "Car right" : "+Clear");
+          }
+
+          std::string engineer_number(double v, int places) {
+              char b[32];
+              std::snprintf(b, sizeof b, "%.*f", places, v);
+              return b;
           }
 
           std::string engineer_time(long long ms) {
-              char b[64];
-              if (ms >= 60000)
-                  std::snprintf(b, sizeof b, "%d minute%s %.1f", int(ms / 60000), ms >= 120000 ? "s" : "", double(ms % 60000) / 1000.0);
-              else
-                  std::snprintf(b, sizeof b, "%.1f seconds", double(ms) / 1000.0);
-              return b;
+              if (ms < 60000) return engineer_number(double(ms) / 1000.0, 3) + " seconds";
+              return std::to_string(ms / 60000) + (ms < 120000 ? " minute " : " minutes ") + engineer_number(double(ms % 60000) / 1000.0, 3) + " seconds";
           }
 
-          std::string engineer_gap(float s) {
-              char b[32];
-              std::snprintf(b, sizeof b, "%.1f", std::fabs(s));
-              return b;
+          std::string engineer_delta(long long t, long long best) {
+              if (best <= 0 || t == best) return "";
+              return t < best ? " " + engineer_time(best - t) + " faster." : " " + engineer_time(t - best) + " slower.";
           }
 
           // Sectors are thirds of the lap by distance. `front`, `back`: the cars one place ahead and behind.
           struct EngineerNow {
-              int lap = 0, place = 0;
-              float progress = -1; // 0..1 of the lap (-1: a course without laps)
-              long long lap_ms = -1, last_ms = -1;
+              int lap = 0, place = 0, field = 1;
+              float progress = -1, speed = 0, length = 0; // progress: 0..1 of the lap (-1: a course without laps)
+              long long lap_ms = -1, last_ms = -1, best_ms = -1;
               double run_time = 0;
-              bool has_front = false, has_back = false;
+              bool finished = false, has_front = false, has_back = false;
               std::string front_name;
               float front_gap = 0, back_gap = 0;
           };
 
-          void engineer_update(const EngineerNow& n) {
-              static int next = 1, lap = 0, said_place = 0;
-              static long long mark1 = -1, mark2 = -1, last = -1;
-              static double previous = 1e30;
-              static Uint64 changed = 0;
-              static int seen_place = 0;
-              if (n.run_time < previous || n.lap < lap) { // a new race or a restart
-                  next = 1, mark1 = mark2 = -1, last = n.last_ms, said_place = seen_place = n.place;
-              }
-              previous = n.run_time, lap = n.lap;
-              const std::string ahead = n.has_front ? " Car ahead, " + n.front_name + ", gap " + engineer_gap(n.front_gap) + "." : "";
-              const std::string behind = n.has_back ? " Car behind, gap " + engineer_gap(n.back_gap) + "." : "";
+          // What the screen shows: the same numbers the voice says.
+          struct EngineerBoard {
+              long long ms[3] = {-1, -1, -1};
+              int mark[3] = {0, 0, 0};
+          };
 
-              // The lap: its third sector, its time, the place and the cars around.
-              if (n.last_ms > 0 && n.last_ms != last) {
+          struct EngineerState {
+              int next = 1, lap = 0, said_place = 0, seen_place = 0;
+              long long mark1 = -1, mark2 = -1, last = -1, lap_best = -1, best[3] = {-1, -1, -1};
+              double previous = 1e30;
+              Uint64 changed = 0;
+              bool armed = false;
+              EngineerBoard board;
+          };
+
+          void engineer_sector(EngineerState& e, int i, long long t) {
+              e.board.ms[i] = t;
+              e.board.mark[i] = e.best[i] < 0 ? 0 : t < e.best[i] ? 1 : 2;
+              if (e.best[i] < 0 || t < e.best[i]) e.best[i] = t;
+          }
+
+          EngineerBoard engineer_update(const EngineerNow& n) {
+              static EngineerState e;
+              if (n.run_time < e.previous || n.lap < e.lap) { // a new race or a restart
+                  e = EngineerState{};
+                  e.last = n.last_ms, e.said_place = e.seen_place = n.place;
+                  engineer_finished = false;
+              }
+              e.previous = n.run_time, e.lap = n.lap;
+              const bool racing = n.field > 1;
+              const std::string ahead = n.has_front ? " Car ahead, " + n.front_name + ", gap " + engineer_number(std::fabs(n.front_gap), 1) + " seconds." : "";
+              const std::string behind = n.has_back ? " Car behind, gap " + engineer_number(std::fabs(n.back_gap), 1) + " seconds." : "";
+              if (!n.finished) e.armed = true;
+
+              // The lap: its third sector, its time against the best, then the place and the car ahead.
+              if (n.last_ms > 0 && n.last_ms != e.last) {
                   std::string words = "+";
-                  if (mark2 > 0 && n.last_ms > mark2) words += "Sector three, " + engineer_time(n.last_ms - mark2) + ". ";
-                  words += "Lap time, " + engineer_time(n.last_ms) + ". Position " + std::to_string(n.place) + "." + ahead + behind;
+                  if (e.mark2 > 0 && n.last_ms > e.mark2) {
+                      engineer_sector(e, 2, n.last_ms - e.mark2);
+                      words += "Sector three, " + engineer_time(e.board.ms[2]) + ". ";
+                  }
+                  words += "Lap time, " + engineer_time(n.last_ms) + "." + engineer_delta(n.last_ms, e.lap_best);
+                  if (racing && !n.finished) words += " Position " + std::to_string(n.place) + "." + ahead;
                   spotter_say(words.c_str());
-                  last = n.last_ms, next = 1, mark1 = mark2 = -1, said_place = seen_place = n.place;
-                  return;
+                  if (e.lap_best < 0 || n.last_ms < e.lap_best) e.lap_best = n.last_ms;
+                  e.last = n.last_ms, e.next = 1, e.mark1 = e.mark2 = -1, e.said_place = e.seen_place = n.place;
+                  return e.board;
               }
 
-              // Sectors one and two, as their lines are passed.
-              if (n.progress >= 0 && n.lap_ms > 3000) {
-                  const float line = float(next) / 3.0f;
-                  if (next <= 2 && n.progress >= line && n.progress < line + 0.1f) {
+              if (n.finished) {
+                  if (e.armed && !engineer_finished && racing) {
+                      const std::string place = std::to_string(n.place);
+                      const std::string words = n.place <= 10
+                          ? "+Yes, you finished in position " + place + ". That is a good result, great job!"
+                          : "+You finished in position " + place + ". Maybe we were unlucky today. We need to improve our performance.";
+                      spotter_say(words.c_str());
+                      engineer_finished = true;
+                  }
+                  return e.board;
+              }
+
+              // Sectors one and two, the time set back to the moment the line was passed.
+              if (n.progress >= 0 && n.lap_ms > 3000 && e.next <= 2) {
+                  const float line = float(e.next) / 3.0f;
+                  if (n.progress >= line && n.progress < line + 0.1f) {
+                      long long t = n.lap_ms;
+                      if (n.speed > 5) t -= (long long)((n.progress - line) * n.length / n.speed * 1000.0f);
                       std::string words = "+";
-                      if (next == 1) {
-                          mark1 = n.lap_ms;
-                          words += "Sector one, " + engineer_time(mark1) + "." + ahead;
+                      if (e.next == 1) {
+                          if (n.best_ms > 0 && (e.lap_best < 0 || n.best_ms < e.lap_best)) e.lap_best = n.best_ms;
+                          e.board = EngineerBoard{};
+                          e.mark1 = t;
+                          const long long before = e.best[0];
+                          engineer_sector(e, 0, t);
+                          words += "Sector one, " + engineer_time(t) + "." + (racing ? ahead : engineer_delta(t, before));
                       } else {
-                          mark2 = n.lap_ms;
-                          if (mark1 > 0) words += "Sector two, " + engineer_time(mark2 - mark1) + ".";
-                          words += behind;
+                          e.mark2 = t;
+                          if (e.mark1 > 0) {
+                              const long long before = e.best[1];
+                              engineer_sector(e, 1, t - e.mark1);
+                              words += "Sector two, " + engineer_time(e.board.ms[1]) + "." + (racing ? behind : engineer_delta(e.board.ms[1], before));
+                          }
                       }
                       if (words.size() > 1) spotter_say(words.c_str());
-                      ++next;
+                      ++e.next;
                   }
               }
 
               // A change of place, once it has held for 1.5 seconds: the new car ahead.
               const Uint64 ms = SDL_GetTicks();
-              if (n.place != seen_place) seen_place = n.place, changed = ms;
-              if (seen_place != said_place && ms - changed > 1500) {
-                  said_place = seen_place;
+              if (n.place != e.seen_place) e.seen_place = n.place, e.changed = ms;
+              if (racing && e.seen_place != e.said_place && ms - e.changed > 1500) {
+                  e.said_place = e.seen_place;
                   std::string words = "+Position " + std::to_string(n.place) + ".";
-                  words += n.place == 1 ? std::string(" You are leading.") + behind : ahead;
+                  words += n.place == 1 ? std::string(" You are leading.") : ahead;
                   spotter_say(words.c_str());
               }
+              return e.board;
           }
           ''')
 
           # The race's figures for the engineer, once the lap's times are filled in.
-          mark = '        h.best_ms = flow.car(target).best_lap_ms, h.last_ms = flow.car(target).last_lap_ms;\n'
-          sub(r, mark, mark + '''        if (!h.replay && !watched_ && !menu_scene_ && target == 0 && target < cars.size()) {
+          mark = '        h.time = double(flow.time_ms()) / 1000;\n'
+          sub(r, mark, '''        for (int i = 0; i < 3; ++i) h.sector_ms[i] = -1, h.sector_mark[i] = 0;
+                  if (!replaying_ && !watched_ && !menu_scene_ && target == 0 && target < cars.size()) {
                       EngineerNow n;
-                      n.lap = h.lap, n.place = h.place, n.lap_ms = h.lap_ms, n.last_ms = h.last_ms;
+                      n.lap = h.lap, n.place = h.place, n.field = int(cars.size());
+                      n.lap_ms = h.lap_ms, n.last_ms = h.last_ms, n.best_ms = h.best_ms;
                       n.run_time = world_->run_time();
-                      if (const float length = world_->lap_length(); length > 100 && h.laps > 0)
-                          n.progress = std::clamp(cars[target].course_v / length, 0.0f, 1.0f);
+                      n.finished = flow.car(target).finished;
+                      n.speed = cars[target].speed, n.length = world_->lap_length();
+                      if (n.length > 100 && !h.no_lap) n.progress = std::clamp(cars[target].course_v / n.length, 0.0f, 1.0f);
                       for (const HudState::Rel& c : h.relative) {
                           if (c.me) continue;
                           if (c.place == h.place - 1) n.has_front = true, n.front_name = c.name, n.front_gap = c.gap;
                           if (c.place == h.place + 1) n.has_back = true, n.back_gap = c.gap;
                       }
-                      engineer_update(n);
+                      const EngineerBoard board = engineer_update(n);
+                      for (int i = 0; i < 3; ++i) h.sector_ms[i] = board.ms[i], h.sector_mark[i] = board.mark[i];
                   }
-          ''')
+          ''' + mark)
+
+          # The sector times on the screen, under the leaderboard.
+          spot = '    // Delta bar (top middle) with the lap times.\n'
+          sub(c, spot, '''    // Sector times (under the leaderboard): green faster than the best so far, yellow slower.
+              if (!s.no_lap) {
+                  const float y = head + 44 + 14.0f * float(s.relative.size());
+                  const char* names[3] = {"S1", "S2", "S3"};
+                  for (int i = 0; i < 3; ++i) {
+                      const float x = left + 65.75f * float(i);
+                      const long long ms = s.sector_ms[i];
+                      box(x, y, 64.5f, 24, dark);
+                      box(x, y + 22, 64.5f, 2, s.sector_mark[i] == 1 ? green : s.sector_mark[i] == 2 ? gold : lite);
+                      text(tiny, x + 32, y + 9, grey, names[i], kCentered);
+                      std::string value = "--.---";
+                      if (ms >= 60000) value = time(ms);
+                      else if (ms >= 0) value = fmt("%.3f", double(ms) / 1000.0);
+                      text(small, x + 32, y + 20, white, value, kCentered);
+                  }
+              }
+
+          ''' + spot)
 
           t = open(r).read()
           open(r, 'w').write('#include <cmath>\n#include <cstdio>\n#include <string>\n' + t)
