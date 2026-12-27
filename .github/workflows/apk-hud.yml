@@ -719,8 +719,16 @@ jobs:
                   ''' + gap)
 
           # The new display in replays too (with the replay's Screen Display on; off stays bare).
-          sub(c, 'if (!s.replay && !s.bspec && !s.license) {', 'if (!s.bspec && !s.license) {')
-          sub(c, 'if (s.show_meter) impl_->draw_ir(s);', 'if (s.show_meter || s.replay) impl_->draw_ir(s);\n        if (s.replay) draw_plate();')
+          # (after the replay's plate is set up, so it can still be drawn)
+          spot = '    impl_->draw_map(s);\n    impl_->draw_top(s);\n    draw_plate();\n'
+          sub(c, spot, '''    if (s.replay && !s.bspec && !s.license) {
+                  edge.reset();
+                  impl_->draw_words(s);
+                  impl_->draw_ir(s);
+                  draw_plate();
+                  return;
+              }
+          ''' + spot)
           # Sectors are not timed in a replay.
           sub(c, 'const long long ms = s.sector_ms[i];', 'if (s.replay) break;\n            const long long ms = s.sector_ms[i];')
 
