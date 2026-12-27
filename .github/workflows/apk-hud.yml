@@ -496,6 +496,63 @@ jobs:
           t = open(r).read()
           open(r, 'w').write('#include <cmath>\n#include <cstdio>\n#include <string>\n' + t)
           ENG
+      - name: Best lap di leaderboard, tanpa pop-up
+        run: |
+          python3 <<'SEK'
+          def sub(f, old, new):
+              t = open(f).read()
+              assert t.count(old) == 1, (f, old, t.count(old))
+              open(f, 'w').write(t.replace(old, new))
+
+          r = 'src/gt4r/app/screen_race.cpp'
+          c = 'src/gt4r/app/race_hud.cpp'
+
+          # The game's section time pop-up is not shown (a mission's gap stays).
+          sub(r, 'if (split_steps_ >= 0 && split_steps_ < 200 && (event_steps_ < 0 || event_steps_ >= 200)) {',
+                 'if (!split_timed_ && split_steps_ >= 0 && split_steps_ < 200 && (event_steps_ < 0 || event_steps_ >= 200)) {')
+          # Nor the lap time pop-up at the line (license and machine tests keep theirs).
+          sub(r, 'if (event_steps_ >= 0 && event_steps_ < 200 && !(watched_ && flow.player_finished())) {',
+                 'if ((!machine_line_.empty() || license_line_ms_ >= 0) && event_steps_ >= 0 && event_steps_ < 200 && !(watched_ && flow.player_finished())) {')
+
+          # The best lap moves from under the timer into the leaderboard.
+          sub(c, 'text(tiny, 320, y + 40, grey, "BEST " + time(s.best_ms), kCentered);', '')
+          sub(c, 'const float y = head + 44 + 14.0f * float(s.relative.size());', 'const float y = head + 58 + 14.0f * float(s.relative.size());')
+          sub(c, '// Sector times (under the leaderboard)', '''// Best lap: the leaderboard's last row.
+              if (!s.no_lap) {
+                  const float y = head + 41 + 14.0f * float(s.relative.size());
+                  box(left, y, 196, 13, dark);
+                  text(tiny, left + 6, y + 10, grey, "BEST LAP");
+                  text(tiny, left + 191, y + 10, white, time(s.best_ms), kEndsAtPen);
+              }
+
+              // Sector times (under the leaderboard)''')
+
+          # Fastest lap: a purple FL beside the name of the car that holds it.
+          sub('src/gt4r/app/race_hud.h', 'std::string name; // the car\n        s64 last_ms = -1;\n', 'std::string name; // the car\n        s64 last_ms = -1;\n        bool fastest = false;\n')
+          sub(r, 'world_->car_short_name(i), flow.car(i).last_lap_ms});', '''world_->car_short_name(i), flow.car(i).last_lap_ms, [&] {
+                              const s64 mine = flow.car(i).best_lap_ms;
+                              if (mine <= 0) return false;
+                              for (size_t k = 0; k < cars.size(); ++k) {
+                                  const s64 other = flow.car(k).best_lap_ms;
+                                  if (other > 0 && (other < mine || (other == mine && k < size_t(i)))) return false;
+                              }
+                              return true;
+                          }()});''')
+          sub(c, 'text(tiny, x + 23, ry + 10, white, cut(c.name, 17));', '''text(tiny, x + 23, ry + 10, white, cut(c.name, c.fastest ? 13 : 17));
+                      if (c.fastest) {
+                          box(x + 104, ry + 1.5f, 12, 10, Col{170, 60, 255, 1});
+                          text(tiny, x + 110, ry + 10, white, "FL", kCentered);
+                      }''')
+
+          # The bottom cluster (pedals, wheel, gearbox, fuel) at 80%, about its bottom middle.
+          K = 'const float cx = 320, cy = bottom - 46;'
+          sub(c, 'auto box = [&](float x, float y, float w, float h, Col c) {', 'float zk = 1; // the size of what is being drawn\n    auto box = [&](float x, float y, float w, float h, Col c) {\n        x = 320 + (x - 320) * zk, y = bottom + (y - bottom) * zk, w *= zk, h *= zk;\n       ')
+          sub(c, 'auto arc = [&](float cx, float cy, float r0, float r1, float a0, float a1, Col c) {', 'auto arc = [&](float cx, float cy, float r0, float r1, float a0, float a1, Col c) {\n        cx = 320 + (cx - 320) * zk, cy = bottom + (cy - bottom) * zk, r0 *= zk, r1 *= zk;')
+          sub(c, 'auto text = [&](const FontSpec& f, float x, float y, u32 color, const std::string& words, int flags = 0) {', 'auto text = [&](const FontSpec& f, float x, float y, u32 color, const std::string& words, int flags = 0) {\n        x = 320 + (x - 320) * zk, y = bottom + (y - bottom) * zk;')
+          sub(c, '// Gearbox (bottom middle)', 'zk = 0.8f;\n    // Gearbox (bottom middle)')
+          sub(c, K, K + '\n        const FontSpec tiny = font("hn_20R", 40, 1), mid = font("hn_20R", 76, 1), big = font("hn_20R", 132, 1);')
+          sub(c, '// Tyres (right)', 'zk = 1;\n    // Tyres (right)')
+          SEK
       - uses: actions/cache@v4
         with:
           path: ~/.android/debug.keystore
