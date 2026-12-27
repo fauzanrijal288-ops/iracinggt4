@@ -125,22 +125,50 @@ jobs:
                   box(319.5f, y + 21, 1, 9, pure);
               }
 
-              // Map (top right).
-              if (s.show_map && map_texture && !s.cars.empty()) {
+              // Map (top right): no background; the road in its sectors' colors, the shown car's sector wider, a yellow one in yellow.
+              if (s.show_map && map_texture && !s.cars.empty() && s.line.size() > 2 && s.line.size() == s.line_sector.size()) {
                   const float size = 104, x = right - size, y = head;
-                  dot(x + size / 2, y + size / 2, size / 2, bg);
-                  const float w = float(map.image.width), h = float(map.image.height);
-                  const float k = size * 0.74f / std::max(1.0f, std::max(w, h));
-                  const float mx0 = x + (size - w * k) / 2, my0 = y + (size - h * k) / 2;
-                  SDL_SetTextureColorMod(map_texture, 255, 255, 255);
-                  SDL_SetTextureAlphaMod(map_texture, u8(255 * o));
-                  const SDL_FRect dst = to_ui(DisplayRect{mx0, my0, w * k, h * k});
-                  SDL_RenderTexture(r, map_texture, nullptr, &dst);
+                  float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+                  std::vector<std::pair<float, float>> p(s.line.size());
+                  for (size_t i = 0; i < s.line.size(); ++i) {
+                      map.map(s.line[i].x, s.line[i].z, p[i].first, p[i].second);
+                      x0 = std::min(x0, p[i].first), x1 = std::max(x1, p[i].first);
+                      y0 = std::min(y0, p[i].second), y1 = std::max(y1, p[i].second);
+                  }
+                  const float k = (size - 10) / std::max(1.0f, std::max(x1 - x0, y1 - y0));
+                  const float ox = x + size / 2 - (x0 + x1) / 2 * k, oy = y + size / 2 - (y0 + y1) / 2 * k;
+                  for (auto& q : p) q = {ox + q.first * k, oy + q.second * k};
+                  std::vector<size_t> keep{0}; // points at least 1.5 units apart
+                  for (size_t i = 1; i < p.size(); ++i)
+                      if (std::hypot(p[i].first - p[keep.back()].first, p[i].second - p[keep.back()].second) >= 1.5f) keep.push_back(i);
+                  if (std::hypot(p[0].first - p[keep.back()].first, p[0].second - p[keep.back()].second) < 8) keep.push_back(0); // a lap closes
+                  std::vector<SDL_Vertex> v;
+                  auto seg = [&](std::pair<float, float> a, std::pair<float, float> b, float wide, Col c) {
+                      const float dx = b.first - a.first, dy = b.second - a.second, len = std::max(0.001f, std::hypot(dx, dy));
+                      const float nx = -dy / len * wide / 2, ny = dx / len * wide / 2;
+                      const SDL_Vertex q0 = vertex(a.first + nx, a.second + ny, c.r, c.g, c.b, c.a * o), q1 = vertex(b.first + nx, b.second + ny, c.r, c.g, c.b, c.a * o),
+                                       q2 = vertex(b.first - nx, b.second - ny, c.r, c.g, c.b, c.a * o), q3 = vertex(a.first - nx, a.second - ny, c.r, c.g, c.b, c.a * o);
+                      v.insert(v.end(), {q0, q1, q2, q0, q2, q3});
+                      for (int i = 0; i < 8; ++i) { // a round joint
+                          const float u = kPi / 4 * float(i), w = kPi / 4 * float(i + 1), r0 = wide / 2;
+                          v.insert(v.end(), {vertex(b.first, b.second, c.r, c.g, c.b, c.a * o), vertex(b.first + r0 * std::cos(u), b.second + r0 * std::sin(u), c.r, c.g, c.b, c.a * o),
+                                             vertex(b.first + r0 * std::cos(w), b.second + r0 * std::sin(w), c.r, c.g, c.b, c.a * o)});
+                      }
+                  };
+                  for (size_t i = 1; i < keep.size(); ++i) seg(p[keep[i - 1]], p[keep[i]], 6.4f, Col{0, 0, 0, 1});
+                  const Col tone[3] = {Col{255, 70, 70, 1}, Col{60, 170, 255, 1}, Col{180, 90, 255, 1}};
+                  for (size_t i = 1; i < keep.size(); ++i) {
+                      const int sec = s.line_sector[keep[i]];
+                      const bool flagged = sec >= 0 && (s.yellow_sectors & (1 << sec));
+                      const Col c = flagged ? gold : sec >= 0 ? tone[sec] : pure;
+                      seg(p[keep[i - 1]], p[keep[i]], sec == s.my_sector || flagged ? 4.4f : 2.6f, c);
+                  }
+                  triangles(v);
                   for (size_t i = s.cars.size(); i-- > 0;) {
                       float mx, my;
                       map.map(s.cars[i].x, s.cars[i].z, mx, my);
-                      if (i == 0) dot(mx0 + mx * k, my0 + my * k, 4.5f, pure), dot(mx0 + mx * k, my0 + my * k, 3, blue);
-                      else dot(mx0 + mx * k, my0 + my * k, 3, red);
+                      if (i == 0) dot(ox + mx * k, oy + my * k, 5.2f, Col{0, 0, 0, 1}), dot(ox + mx * k, oy + my * k, 4.4f, pure), dot(ox + mx * k, oy + my * k, 3, green);
+                      else dot(ox + mx * k, oy + my * k, 3.8f, Col{0, 0, 0, 1}), dot(ox + mx * k, oy + my * k, 2.8f, pure);
                   }
               }
 
@@ -234,7 +262,11 @@ jobs:
           // Radar (top middle, under the buttons): always shown, see-through; the shown car's nose up.
           {
               const float cx = 320, cy = head + 112, R = 46, m = R / 12.0f;
-              dot(cx, cy, R, Col{0, 0, 0, 0.22f});
+              float closeness = 0; // 0 alone .. 1 a car within 5 m
+                  for (const HudState::Blip& c : s.radar)
+                      closeness = std::max(closeness, std::clamp((11.0f - std::sqrt(c.x * c.x + c.z * c.z)) / 6.0f, 0.0f, 1.0f));
+                  const float a = 0.3f + 0.7f * closeness;
+                  dot(cx, cy, R, Col{0, 0, 0, 0.22f * a});
               for (const float side_of : {-1.0f, 1.0f}) // an orange glow toward a car alongside
                   for (const HudState::Blip& c : s.radar)
                       if (c.x * side_of > 1.0f && std::fabs(c.x) < 6.0f && std::fabs(c.z) < 5.0f) {
@@ -249,14 +281,14 @@ jobs:
                           triangles(v);
                           break;
                       }
-              const Col line{255, 255, 255, 0.22f};
+              const Col line{255, 255, 255, 0.22f * a};
               arc(cx, cy, R - 0.8f, R, 0, 2 * kPi, line);
               arc(cx, cy, R * 0.55f - 0.7f, R * 0.55f, 0, 2 * kPi, line);
               box(cx - R, cy - 0.4f, 2 * R, 0.8f, line);
               box(cx - 0.4f, cy - R, 0.8f, 2 * R, line);
-              box(cx - 2.8f, cy - 6.5f, 5.6f, 13, Col{255, 255, 255, 0.9f}); // the shown car
+              box(cx - 2.8f, cy - 6.5f, 5.6f, 13, Col{255, 255, 255, 0.9f * a}); // the shown car
               for (const HudState::Blip& c : s.radar)
-                  if (c.x * c.x + c.z * c.z < 11.0f * 11.0f) box(cx + c.x * m - 2.8f, cy - c.z * m - 6.5f, 5.6f, 13, Col{210, 210, 215, 0.75f});
+                  if (c.x * c.x + c.z * c.z < 11.0f * 11.0f) box(cx + c.x * m - 2.8f, cy - c.z * m - 6.5f, 5.6f, 13, Col{210, 210, 215, 0.75f * a});
           }
           }
 
@@ -553,6 +585,121 @@ jobs:
           sub(c, K, K + '\n        const FontSpec tiny = font("hn_20R", 40, 1), mid = font("hn_20R", 76, 1), big = font("hn_20R", 132, 1);')
           sub(c, '// Tyres (right)', 'zk = 1;\n    // Tyres (right)')
           SEK
+      - name: Bendera (yellow, finish) dan pit di leaderboard
+        run: |
+          python3 <<'FLAG'
+          def sub(f, old, new):
+              t = open(f).read()
+              assert t.count(old) == 1, (f, old, t.count(old))
+              open(f, 'w').write(t.replace(old, new))
+
+          h = 'src/gt4r/app/race_hud.h'
+          c = 'src/gt4r/app/race_hud.cpp'
+          r = 'src/gt4r/app/screen_race.cpp'
+          sub(h, 'bool fastest = false;\n', 'bool fastest = false;\n        bool pit = false;\n')
+          sub(h, '    float run_m = 0;\n', '    float run_m = 0;\n    bool yellow = false, finished = false;\n    int yellow_sectors = 0; // bits 0..2: the sectors under yellow\n    std::vector<Dot> line; // the road, for the map\n    std::vector<int> line_sector;\n    int my_sector = -1;\n')
+
+          # On the pit lane: two wheels or more on its road.
+          sub(r, '}()});', '''}(), [&] {
+              int lane = 0;
+              if (size_t(i) < cars.size())
+                  for (const race::WheelState& w : cars[i].wheels)
+                      if (w.on_ground && (w.surface & 1)) ++lane;
+              return lane >= 2;
+          }()});''')
+
+          # Yellow flag: a racing car with three wheels on grass, gravel or sand (the game's own off-course ground), held 3 s.
+          mark = '        h.time = double(flow.time_ms()) / 1000;\n'
+          sub(r, mark, '''        h.finished = flow.player_finished();
+                  {
+                      // A yellow per sector (thirds of the lap; the last one: a course without a lap length).
+                      static double until[4] = {-1, -1, -1, -1}, said[4] = {-100, -100, -100, -100}, previous = 1e30;
+                      static bool said_final = false;
+                      static int last_sector = -1;
+                      const double now = world_->run_time();
+                      if (now < previous) { // a new race or a restart
+                          for (int k = 0; k < 4; ++k) until[k] = -1, said[k] = -100;
+                          said_final = false;
+                          last_sector = -1;
+                      }
+                      previous = now;
+                      const float length = world_->lap_length();
+                      const bool voice = !replaying_ && !watched_ && !menu_scene_ && target == 0 && !engineer_finished;
+                      for (size_t i = 0; i < cars.size(); ++i) {
+                          if (flow.car(i).finished) continue;
+                          int off = 0, lane = 0;
+                          for (const race::WheelState& w : cars[i].wheels) {
+                              if (!w.on_ground) continue;
+                              if (world_->soft_material(w.material)) ++off;
+                              if (w.surface & 1) ++lane;
+                          }
+                          if (off < 3 || lane != 0) continue;
+                          int s = 3;
+                          if (length > 100 && !h.no_lap) s = std::clamp(int(cars[i].course_v / length * 3.0f), 0, 2);
+                          // Said as the sector turns yellow, not again within 10 s.
+                          if (voice && now >= until[s] && now - said[s] > 10) {
+                              static const char* const kWords[4] = {"+Yellow flag, sector one.", "+Yellow flag, sector two.",
+                                                                    "+Yellow flag, sector three.", "+Yellow flag."};
+                              spotter_say(kWords[s]);
+                              said[s] = now;
+                          }
+                          until[s] = now + 3;
+                      }
+                      {
+                          // The road for the map, in thirds of the lap by distance.
+                          const bool sectors = length > 100 && !h.no_lap;
+                          auto sector_of = [&](float v) { return sectors ? std::clamp(int(v / length * 3.0f), 0, 2) : -1; };
+                          std::vector<std::pair<float, size_t>> order;
+                          const auto& points = world_->course().road().checkpoints;
+                          for (size_t i = 0; i < points.size(); ++i) order.push_back({points[i].v, i});
+                          std::sort(order.begin(), order.end());
+                          h.line.clear(), h.line_sector.clear();
+                          for (const auto& [v, i] : order) h.line.push_back({points[i].middle.x, points[i].middle.z}), h.line_sector.push_back(sector_of(v));
+                          h.my_sector = target < cars.size() ? sector_of(cars[target].course_v) : -1;
+                          if (h.my_sector >= 0) {
+                              if (last_sector < 0) last_sector = h.my_sector;
+                              else if (h.my_sector == (last_sector + 1) % 3) { // the next one, forward
+                                  static const char* const kEnter[3] = {"+Entering sector one.", "+Entering sector two.", "+Entering sector three."};
+                                  if (voice && !h.finished) spotter_say(kEnter[h.my_sector]);
+                                  last_sector = h.my_sector;
+                              } else if (h.my_sector != (last_sector + 2) % 3) {
+                                  last_sector = h.my_sector;
+                              }
+                          }
+                      }
+                      h.yellow = now < until[0] || now < until[1] || now < until[2] || now < until[3];
+                      h.yellow_sectors = 0;
+                      for (int k = 0; k < 3; ++k)
+                          if (now < until[k]) h.yellow_sectors |= 1 << k;
+                      if (voice && !said_final && !h.no_lap && h.laps > 1 && h.lap >= h.laps && !h.finished) {
+                          spotter_say("+Final lap. This is the last one, keep it clean.");
+                          said_final = true;
+                      }
+                  }
+          ''' + mark)
+
+          # The display stays 4 s after the finish (before: 1 s), so the chequered flag is seen.
+          sub(r, 't < 1 ? 1.0f : std::max(0.0f, 1 - (t - 1) / 0.25f)', 't < 4 ? 1.0f : std::max(0.0f, 1 - (t - 4) / 0.25f)')
+
+          # The flag strip: green, yellow, final lap, chequered.
+          sub(c, 'box(x, y + 18, w, 11, final_lap ? pure : green);', 'box(x, y + 18, w, 11, s.yellow ? gold : final_lap ? pure : green);')
+          sub(c, 'text(tiny, x + w * 0.5f, y + 27, black, final_lap ? "FINAL LAP" : "GREEN FLAG", kCentered);', '''text(tiny, x + w * 0.5f, y + 27, black, s.yellow ? std::string("YELLOW FLAG") + (s.yellow_sectors & 1 ? " S1" : "") + (s.yellow_sectors & 2 ? " S2" : "") + (s.yellow_sectors & 4 ? " S3" : "") : final_lap ? "FINAL LAP" : "GREEN FLAG", kCentered);
+                  if (s.finished) {
+                      for (int col = 0; col < 28; ++col)
+                          for (int row = 0; row < 2; ++row)
+                              box(x + 7.0f * float(col), y + 18 + 5.5f * float(row), 7, 5.5f, (col + row) % 2 ? Col{0, 0, 0, 1} : Col{255, 255, 255, 1});
+                      box(x + w * 0.5f - 30, y + 18, 60, 11, Col{0, 0, 0, 1});
+                      text(tiny, x + w * 0.5f, y + 27, white, "FINISH", kCentered);
+                  }''')
+
+          # The pit badge beside the name (left of FL when the car has both).
+          sub(c, 'cut(c.name, c.fastest ? 13 : 17));', '''cut(c.name, c.pit && c.fastest ? 10 : c.pit || c.fastest ? 13 : 17));
+                      if (c.pit) {
+                          const float px = x + (c.fastest ? 85 : 101);
+                          box(px, ry + 1.5f, 17, 10, Col{255, 140, 0, 1});
+                          text(tiny, px + 8.5f, ry + 10, black, "PIT", kCentered);
+                      }''')
+          FLAG
       - uses: actions/cache@v4
         with:
           path: ~/.android/debug.keystore
