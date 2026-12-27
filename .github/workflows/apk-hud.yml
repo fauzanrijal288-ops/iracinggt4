@@ -141,7 +141,7 @@ jobs:
                   std::vector<size_t> keep{0}; // points at least 1.5 units apart
                   for (size_t i = 1; i < p.size(); ++i)
                       if (std::hypot(p[i].first - p[keep.back()].first, p[i].second - p[keep.back()].second) >= 1.5f) keep.push_back(i);
-                  if (std::hypot(p[0].first - p[keep.back()].first, p[0].second - p[keep.back()].second) < 8) keep.push_back(0); // a lap closes
+                  if (s.line_sector[0] >= 0) keep.push_back(0); // a lap course: closed (its checkpoints leave a stretch of the straight out)
                   std::vector<SDL_Vertex> v;
                   auto seg = [&](std::pair<float, float> a, std::pair<float, float> b, float wide, Col c) {
                       const float dx = b.first - a.first, dy = b.second - a.second, len = std::max(0.001f, std::hypot(dx, dy));
@@ -700,6 +700,40 @@ jobs:
                           text(tiny, px + 8.5f, ry + 10, black, "PIT", kCentered);
                       }''')
           FLAG
+      - name: Perbaikan gap bawaan dan HUD replay
+        run: |
+          python3 <<'FIX'
+          def sub(f, old, new):
+              t = open(f).read()
+              assert t.count(old) == 1, (f, old, t.count(old))
+              open(f, 'w').write(t.replace(old, new))
+
+          h = 'src/gt4r/app/race_hud.h'
+          c = 'src/gt4r/app/race_hud.cpp'
+          r = 'src/gt4r/app/screen_race.cpp'
+
+          # The game's gap line and the car's picture beside it are not shown (missions and license tests keep theirs).
+          gap = 'if (notice_time_ >= 0 && notice_time_ < 3.15) {'
+          sub(r, gap, '''if (!flow.setup().mission && !is_license(setup_.sequence))
+                      h.event_gap.clear(), h.event_gap_opacity = 0, h.event_gap_car = -1, h.event_gap_lead = false;
+                  ''' + gap)
+
+          # The new display in replays too (with the replay's Screen Display on; off stays bare).
+          sub(c, 'if (!s.replay && !s.bspec && !s.license) {', 'if (!s.bspec && !s.license) {')
+          sub(c, 'if (s.show_meter) impl_->draw_ir(s);', 'if (s.show_meter || s.replay) impl_->draw_ir(s);\n        if (s.replay) draw_plate();')
+          # Sectors are not timed in a replay.
+          sub(c, 'const long long ms = s.sector_ms[i];', 'if (s.replay) break;\n            const long long ms = s.sector_ms[i];')
+
+          # A replay's leaderboard: the race's distances only up to the step being shown.
+          sub(r, '        h.relative.clear();\n', '''        h.relative.clear();
+                  const size_t seen = replaying_ ? size_t(std::max<long long>(1, static_cast<long long>(flow.steps_since_start()) + 1)) : size_t(-1);
+                  auto upto = [seen](const std::vector<float>& d) { return std::span<const float>(d.data(), std::min(d.size(), seen)); };
+          ''')
+          sub(r, 'run_dist_[target].back() : 0.0f;', 'upto(run_dist_[target]).back() : 0.0f;')
+          sub(r, 'const std::vector<float>& mine = run_dist_[target];', 'const std::span<const float> mine = upto(run_dist_[target]);')
+          sub(r, 'order.push_back({run_dist_[i].back(), i});', 'order.push_back({upto(run_dist_[i]).back(), i});')
+          sub(r, 'const std::vector<float>& lead = ahead ? run_dist_[i] : mine;', 'const std::span<const float> lead = ahead ? upto(run_dist_[i]) : mine;')
+          FIX
       - uses: actions/cache@v4
         with:
           path: ~/.android/debug.keystore
