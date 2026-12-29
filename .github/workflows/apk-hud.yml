@@ -1631,8 +1631,8 @@ jobs:
 
           # Night follows the clock: one full day-night cycle spread over the race, starting at
           # 16:00, dusk 17:00-19:00, night, dawn 05:00-07:00 (every course, built-in or mod).
-          after(wh, '            void set_lap_night(int lap, int laps, double lap_seconds);\n',
-              '            void set_endurance_night(double elapsed_seconds, double total_seconds);\n')
+          after(wh, '    void set_lap_night(int lap, int laps, double lap_seconds);\n',
+              '    void set_endurance_night(double elapsed_seconds, double total_seconds);\n')
           before(wc, 'void RaceWorld::set_lap_night(int lap, int laps, double lap_seconds) {', '''void RaceWorld::set_endurance_night(double elapsed_seconds, double total_seconds) {
               lap_night_ = 0;
               if (total_seconds <= 0) return; // every course, built-in or mod
