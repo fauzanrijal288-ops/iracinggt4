@@ -1419,10 +1419,7 @@ jobs:
               const size_t n = drivers_.size();
               const float lap = lines_.lap();
               if (!pace_.formation || n < 2 || !(lap > 0)) return;
-              for (const auto& d : drivers_)
-                  if (!d) return;
-              if (hold_count_ > 0) {
-                  if (formation_armed_) return;
+              if (!formation_armed_) {
                   formation_armed_ = forming_ = true;
                   form_s_.resize(n), form_at_.resize(n), form_order_.resize(n), form_slot_.resize(n);
                   for (size_t i = 0; i < n; ++i) {
@@ -1435,7 +1432,7 @@ jobs:
                   const ex::Car &a = session_->record(form_order_[0]), &b = session_->record(form_order_[1]);
                   const float across = (a.pos.x.host() - b.pos.x.host()) * b.lat.x.host() + (a.pos.y.host() - b.pos.y.host()) * b.lat.y.host();
                   form_side_ = across > 0 ? 1.5f : -1.5f;
-                  return;
+                  if (hold_count_ > 0) return;
               }
               if (!forming_) return;
               float front = -lap;
@@ -1509,12 +1506,16 @@ jobs:
 
           # The race: ordinary offline races alone.
           after(r, '    int start_kind = 0;        // a rolling start\'s kind (3 a free run\'s; 0 by its distance)\n', '    bool formation = false;    // ours: a formation lap first\n')
-          after(r, '        ws.pace.random_spread = setup.conductor == race::Conductor::Other;\n', '''        setup_.formation = app.video().formation_lap && (setup.sequence == "single_race" || setup.sequence == "championship" || setup.sequence == "solo_event") &&
-                             !setup.qualify && !setup.online && !setup.shown_race && !setup.demo_run && !setup.world_record && !setup.auto_drive && setup.skip == 0 &&
-                             setup.cars > 1 && setup.laps > 0 && setup.start != race::StartType::Rolling && setup.start != race::StartType::Moving &&
-                             setup.start != race::StartType::None && !(app.db() && app.db()->prologue());
+          after(r, '        ws.pace.random_spread = setup.conductor == race::Conductor::Other;\n', '''        setup_.formation = app.video().formation_lap && !setup.qualify && !setup.online && !setup.shown_race && !setup.demo_run &&
+                             !setup.world_record && setup.skip == 0 && setup.cars > 1 && setup.laps > 0 &&
+                             setup.start != race::StartType::None && !(app.db() && app.db()->prologue()) &&
+                             setup.sequence != "license" && setup.sequence != "license_race" && setup.sequence != "mission" &&
+                             setup.sequence != "time_trial" && setup.sequence != "freerun" && setup.sequence != "practice" &&
+                             setup.sequence != "photo_drive" && setup.sequence != "split_battle" && setup.sequence != "machinetest";
+                  if (setup_.formation) setup_.start = race::StartType::Ten, setup_.start_given = true, ws.own_hold = true;
                   ws.pace.formation = setup_.formation;
           ''')
+          sub(r, '            if (setup.start == race::StartType::Rolling) {\n', '            if (!setup_.formation && setup.start == race::StartType::Rolling) {\n')
           sub(r, '        fs.laps = setup_.laps;\n', '        fs.formation = setup_.formation;\n        fs.laps = setup_.laps + (setup_.formation ? 1 : 0);\n')
           # CAM works at once (no opening TV cameras).
           after(r, '    bool opening_tv() const {\n', '        if (setup_.formation) return false;\n')
