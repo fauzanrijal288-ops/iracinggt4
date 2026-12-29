@@ -1269,7 +1269,7 @@ jobs:
               const auto tiny = m.font("hn_20R", 50, 1), small = m.font("hn_20R", 66, 1), mid = m.font("hn_20R", 95, 1);
               constexpr u32 white = 0x80C8C8C8u, grey = 0x80909090u, black = 0x80101010u, amber = 0x8020B8FFu, violet = 0x80FF78C8u;
               auto box = [&](float x, float y, float w, float h, u8 red, u8 green, u8 blue, float a) { m.quad(x, y, w, h, red, green, blue, a); };
-              auto text = [&](const FontSpec& f, float x, float y, u32 color, const std::string& words, int flags = 0) { m.draw_text(f, x, y, flags, color, 1.0f, words); };
+              auto text = [&](const Impl::FontSpec& f, float x, float y, u32 color, const std::string& words, int flags = 0) { m.draw_text(f, x, y, flags, color, 1.0f, words); };
               const float x0 = 50, x1 = 590, top = 56;
 
               box(x0, top, x1 - x0, 26, 0, 0, 0, 0.85f);
