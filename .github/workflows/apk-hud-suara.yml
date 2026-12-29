@@ -502,7 +502,7 @@ jobs:
               // A change of place, once it has held for 1.5 seconds: the new car ahead.
               const Uint64 ms = SDL_GetTicks();
               if (n.place != e.seen_place) e.seen_place = n.place, e.changed = ms;
-              if (racing && e.seen_place != e.said_place && ms - e.changed > 1500) {
+              if (racing && e.seen_place != e.said_place && ms - e.changed > 300) {
                   e.said_place = e.seen_place;
                   std::string words = "+Position " + std::to_string(n.place) + ".";
                   words += n.place == 1 ? std::string(" You are leading.") : ahead;
@@ -564,17 +564,24 @@ jobs:
           name=vits-piper-en_GB-northern_english_male-medium
           mkdir -p android/app/libs android/app/src/main/assets/engineer-voice
           curl -sSLf --retry 3 -o android/app/libs/sherpa-onnx.aar $base/v1.12.21/sherpa-onnx-1.12.21.aar
-          curl -sSLf --retry 3 -o /tmp/voice.tar.bz2 $base/tts-models/$name.tar.bz2
+          curl -sSLf --retry 3 -o /tmp/voice.tar.bz2 $base/tts-models/$name-int8.tar.bz2
           tar xjf /tmp/voice.tar.bz2 -C /tmp
           v=android/app/src/main/assets/engineer-voice
-          cp /tmp/$name/en_GB-northern_english_male-medium.onnx $v/model.onnx
-          cp /tmp/$name/tokens.txt /tmp/$name/MODEL_CARD $v/
-          cp -r /tmp/$name/espeak-ng-data $v/
+          cp /tmp/$name-int8/en_GB-northern_english_male-medium.onnx $v/model.onnx
+          cp /tmp/$name-int8/tokens.txt /tmp/$name-int8/MODEL_CARD $v/
+          cp -r /tmp/$name-int8/espeak-ng-data $v/
+          # only English is spoken: the other languages' dictionaries go
+          find $v/espeak-ng-data -maxdepth 1 -name '*_dict' ! -name en_dict -delete
           cat >> android/app/build.gradle <<'GRADLE'
 
           dependencies {
               implementation files('libs/sherpa-onnx.aar')
               implementation 'org.jetbrains.kotlin:kotlin-stdlib:1.9.24'
+          }
+          
+          android {
+              // the C and C++ interfaces of the voice library are not used from Java
+              packagingOptions { jniLibs { excludes += ['**/libsherpa-onnx-c-api.so', '**/libsherpa-onnx-cxx-api.so'] } }
           }
           GRADLE
           cat > android/app/src/main/java/org/gt4revisited/gt4r/Spotter.java <<'JAVA'
@@ -625,8 +632,9 @@ jobs:
               private static void run(Context app) {
                   try {
                       File dir = new File(app.getFilesDir(), "engineer-voice");
-                      File done = new File(dir, "done-1");
+                      File done = new File(dir, "done-2");
                       if (!done.exists()) {
+                          delete(dir); // an earlier build's bigger copy
                           copy(app.getAssets(), "engineer-voice", dir);
                           done.createNewFile();
                       }
@@ -638,15 +646,31 @@ jobs:
                       vits.setNoiseScaleW(0.5f);
                       OfflineTtsModelConfig model = new OfflineTtsModelConfig();
                       model.setVits(vits);
-                      model.setNumThreads(1); // the game needs the other cores
+                      model.setNumThreads(2);
                       OfflineTtsConfig config = new OfflineTtsConfig();
                       config.setModel(model);
                       OfflineTts tts = new OfflineTts(null, config);
+                      // The spotter's short calls are made ahead, while nothing waits, so that they play at once.
+                      java.util.ArrayList<String> list = new java.util.ArrayList<>(java.util.Arrays.asList("Car left", "Car right", "Clear", "Three wide"));
+                      for (int p = 1; p <= 16; p++) list.add("Position " + p + ".");
+                      String[] calls = list.toArray(new String[0]);
+                      java.util.HashMap<String, GeneratedAudio> ready = new java.util.HashMap<>();
+                      int next = 0;
                       while (true) {
+                          if (next < calls.length && queue.isEmpty()) {
+                              ready.put(calls[next], tts.generate(calls[next], 0, 1.3f));
+                              next++;
+                              continue;
+                          }
                           String words = queue.take();
                           int mine = cut;
-                          GeneratedAudio audio = tts.generate(words, 0, 1.15f);
-                          if (mine == cut) play(audio.getSamples(), audio.getSampleRate(), mine);
+                          // a long message sentence by sentence: the first is heard while the rest are not made yet
+                          for (String part : words.split("(?<=[.!?]) ")) {
+                              if (mine != cut) break;
+                              GeneratedAudio audio = ready.get(part);
+                              if (audio == null) audio = tts.generate(part, 0, 1.3f);
+                              if (mine == cut) play(audio.getSamples(), audio.getSampleRate(), mine);
+                          }
                       }
                   } catch (Throwable e) {
                       Log.e("Spotter", "engineer voice failed", e);
@@ -690,7 +714,13 @@ jobs:
                   }
               }
 
-              private static void copy(AssetManager assets, String from, File to) throws IOException {
+              private static void delete(File file) {
+              File[] inside = file.listFiles();
+              if (inside != null) for (File f : inside) delete(f);
+              file.delete();
+          }
+
+          private static void copy(AssetManager assets, String from, File to) throws IOException {
                   String[] names = assets.list(from);
                   if (names != null && names.length > 0) {
                       to.mkdirs();
