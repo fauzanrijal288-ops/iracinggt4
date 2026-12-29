@@ -1538,6 +1538,158 @@ jobs:
                   }
           ''')
           FORMASI
+      - name: Mod siang-malam (semua map, termasuk mod course)
+        run: |
+          python3 <<'MALAM'
+          def patch(f, pairs):
+              t = open(f).read()
+              for old, new in pairs:
+                  assert t.count(old) == 1, (f, old)
+                  t = t.replace(old, new)
+              open(f, 'w').write(t)
+          patch('src/gt4r/app/race_world.h', [
+              ("""    double weather_seconds() const;
+              float weather_flash() const;""",
+               """    double weather_seconds() const;
+              float weather_flash() const;
+              // Night by lap (every course, built-in or mod): called each frame with the shown car's lap.
+              void set_lap_night(int lap, int laps, double lap_seconds);"""),
+              ("""private:
+              std::optional<std::array<gt3r::ee::F, 11>> hand_speeds_;""",
+               """private:
+              float lap_night_ = 0; // 0 day .. 1 night
+              std::optional<std::array<gt3r::ee::F, 11>> hand_speeds_;"""),
+          ])
+          patch('src/gt4r/app/race_world.cpp', [
+              ("""double RaceWorld::weather_seconds() const { return double(impl_->weather_steps) * (setup_.rate.fifty() ? 1.0 / 50 : 1.0 / 60); }
+          """,
+               """double RaceWorld::weather_seconds() const { return double(impl_->weather_steps) * (setup_.rate.fifty() ? 1.0 / 50 : 1.0 / 60); }
+
+          void RaceWorld::set_lap_night(int lap, int laps, double lap_seconds) {
+              lap_night_ = 0;
+              if (laps < 2) return; // every course, built-in or mod
+              const int first = std::max(2, (laps + 1) / 2); // 10 laps: lap 5; 2 laps: lap 2
+              if (lap < first) return;
+              lap_night_ = lap > first ? 1.0f : float(std::clamp(lap_seconds / 30.0, 0.0, 1.0)); // fades over 30 s
+          }
+          """),
+              ("""    if (m.weather_on()) {
+                  gt3r::render::ScreenBatch w;
+                  w.rect = rect;
+                  gt3r::race::add_weather_overlay(w, m.weather.darkness, weather_flash());""",
+               """    if (m.weather_on() || lap_night_ > 0) {
+                  gt3r::render::ScreenBatch w;
+                  w.rect = rect;
+                  const float dark = m.weather_on() ? m.weather.darkness : 0.0f;
+                  gt3r::race::add_weather_overlay(w, std::max(dark, 0.6f * lap_night_), weather_flash());"""),
+          ])
+          patch('src/gt4r/app/screen_race.cpp', [
+              ("""        h.lap = flow.lap_shown(target), h.laps = setup_.laps;""",
+               """        h.lap = flow.lap_shown(target), h.laps = setup_.laps;
+                  world_->set_lap_night(h.lap, h.laps, double(flow.lap_ms(target)) / 1000.0);"""),
+          ])
+          MALAM
+      - name: Endurance 1-24 jam (pilihan di Options)
+        run: |
+          python3 <<'ENDURANCE'
+          def sub(f, old, new):
+              t = open(f).read()
+              assert t.count(old) == 1, (f, old, t.count(old))
+              open(f, 'w').write(t.replace(old, new))
+          def after(f, mark, more): sub(f, mark, mark + more)
+          def before(f, mark, more): sub(f, mark, more + mark)
+
+          vh, vc = 'src/gt4r/settings/video.h', 'src/gt4r/settings/video.cpp'
+          opt = 'src/gt4r/app/screen_settings.cpp'
+          r = 'src/gt4r/app/screen_race.cpp'
+          wh, wc = 'src/gt4r/app/race_world.h', 'src/gt4r/app/race_world.cpp'
+
+          # The choice: Options, "Endurance race" (config.ini [video] endurance_hours, 0 = off).
+          after(vh, '    bool formation_lap = false; // ours\n', '    int endurance_hours = 0; // ours: 0 = off, else 1..24\n')
+          after(vc, '    v.formation_lap = flag(c, "formation_lap", v.formation_lap);\n',
+              '    if (const auto t = c.get(kSection, "endurance_hours")) v.endurance_hours = step_of(std::atoi(t->c_str()), {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24});\n')
+          after(vc, '    on_off("formation_lap", formation_lap, was.formation_lap);\n',
+              '    if (endurance_hours != was.endurance_hours) c.set(kSection, "endurance_hours", std::to_string(endurance_hours));\n')
+          before(opt, '        rows_.choice("Formation lap"',
+              '        rows_.choice("Endurance race", {"Off", "1 hour", "2 hours", "3 hours", "4 hours", "5 hours", "6 hours", "7 hours", "8 hours", "9 hours", "10 hours", "11 hours", "12 hours", "13 hours", "14 hours", "15 hours", "16 hours", "17 hours", "18 hours", "19 hours", "20 hours", "21 hours", "22 hours", "23 hours", "24 hours"}, size_t(v.endurance_hours), [set](size_t i) { set([&](auto& n) { n.endurance_hours = int(i); }); });\n')
+
+          # The race: a timed race on the game's own limit (leader finishes at the line once the
+          # time is up, the others at their next crossings), no lap count. Ordinary offline races
+          # alone, the same exclusions as the formation lap; computed after it so both can combine.
+          after(r, '    bool formation = false;    // ours: a formation lap first\n', '    int endurance_hours = 0;   // ours: a timed endurance race\n')
+          after(r, '        ws.pace.formation = setup_.formation;\n', '''        setup_.endurance_hours = (!setup.qualify && !setup.online && !setup.shown_race && !setup.demo_run &&
+                                    !setup.world_record && setup.skip == 0 && setup.laps > 0 &&
+                                    setup.start != race::StartType::None && !(app.db() && app.db()->prologue()) &&
+                                    setup.sequence != "license" && setup.sequence != "license_race" && setup.sequence != "mission" &&
+                                    setup.sequence != "time_trial" && setup.sequence != "freerun" && setup.sequence != "practice" &&
+                                    setup.sequence != "photo_drive" && setup.sequence != "split_battle" && setup.sequence != "machinetest")
+                                       ? app.video().endurance_hours : 0;
+                  if (setup_.endurance_hours > 0) setup_.laps = 0;
+          ''')
+          after(r, '        if (setup_.limit_seconds > 0) fs.limit_ms = s64(setup_.limit_seconds) * 1000;\n',
+              '        if (setup_.endurance_hours > 0) fs.laps = 0, fs.limit_ms = s64(setup_.endurance_hours) * 3600000;\n')
+
+          # Night follows the clock: one full day-night cycle spread over the race, starting at
+          # 16:00, dusk 17:00-19:00, night, dawn 05:00-07:00 (every course, built-in or mod).
+          after(wh, '            void set_lap_night(int lap, int laps, double lap_seconds);\n',
+              '            void set_endurance_night(double elapsed_seconds, double total_seconds);\n')
+          before(wc, 'void RaceWorld::set_lap_night(int lap, int laps, double lap_seconds) {', '''void RaceWorld::set_endurance_night(double elapsed_seconds, double total_seconds) {
+              lap_night_ = 0;
+              if (total_seconds <= 0) return; // every course, built-in or mod
+              double clock = 16.0 + 24.0 * std::clamp(elapsed_seconds / total_seconds, 0.0, 1.0);
+              if (clock >= 24.0) clock -= 24.0;
+              if (clock >= 19.0 || clock < 5.0) lap_night_ = 1.0f;
+              else if (clock >= 17.0) lap_night_ = float((clock - 17.0) / 2.0);
+              else if (clock < 7.0) lap_night_ = float(1.0 - (clock - 5.0) / 2.0);
+          }
+
+          ''')
+          sub(r, '        world_->set_lap_night(h.lap, h.laps, double(flow.lap_ms(target)) / 1000.0);',
+              '        if (setup_.endurance_hours > 0) world_->set_endurance_night(double(flow.time_ms()) / 1000.0, setup_.endurance_hours * 3600.0);\n        else world_->set_lap_night(h.lap, h.laps, double(flow.lap_ms(target)) / 1000.0);')
+          ENDURANCE
+      - name: Endurance di custom race (Off/1-24 jam)
+        run: |
+          python3 <<'CUSTOMENDURANCE'
+          def sub(f, old, new):
+              t = open(f).read()
+              assert t.count(old) == 1, (f, old, t.count(old))
+              open(f, 'w').write(t.replace(old, new))
+          def after(f, mark, more): sub(f, mark, mark + more)
+
+          q = 'src/gt4r/app/screen_quick_race.cpp'
+
+          # The custom race keeps its own endurance choice (config.ini [quickrace_custom] and
+          # saved races: endurance_hours, 0 = off), like its laps.
+          after(q, "    int laps = 2, place = -1; // the player's start place (0 the front; -1 the back)\n",
+              '    int endurance_hours = 0; // ours: 0 = off, else 1..24\n')
+          after(q, '        if (const std::string v = get("laps"); !v.empty()) laps = std::clamp(std::atoi(v.c_str()), 1, kMaxLaps);\n',
+              '        endurance_hours = 0;\n'
+              '        if (const std::string v = get("endurance_hours"); !v.empty()) { const int h = std::atoi(v.c_str()); endurance_hours = std::clamp(h, 0, 24); }\n')
+          after(q, '        cfg.set(section, "name", name), cfg.set(section, "course", course), cfg.set(section, "laps", std::to_string(laps));\n',
+              '        cfg.set(section, "endurance_hours", std::to_string(endurance_hours));\n')
+          # A custom race never given the choice starts from the Options setting.
+          after(q, '        custom_.read(app.config(), kCustomSection);\n',
+              '        if (!app.config().get(kCustomSection, "endurance_hours")) custom_.endurance_hours = app.video().endurance_hours;\n')
+
+          # The choice on the custom race page, under Laps.
+          after(q, '            r.choice("Laps", laps, size_t(std::clamp(custom_.laps, 1, kMaxLaps) - 1), [this](size_t i) { custom_.laps = int(i) + 1, keep_custom(); });\n        }\n',
+              '        r.choice("Endurance", {"Off", "1 hour", "2 hours", "3 hours", "4 hours", "5 hours", "6 hours", "7 hours", "8 hours", "9 hours", "10 hours", "11 hours", "12 hours", "13 hours", "14 hours", "15 hours", "16 hours", "17 hours", "18 hours", "19 hours", "20 hours", "21 hours", "22 hours", "23 hours", "24 hours"},\n'
+              '                 size_t(std::clamp(custom_.endurance_hours, 0, 24)),\n'
+              '                 [this](size_t i) { custom_.endurance_hours = int(i), keep_custom(); });\n')
+          # Its preview says the hours instead of the laps when endurance is on.
+          sub(q, '            line(std::to_string(setup.laps) + (setup.laps == 1 ? " lap" : " laps"));\n',
+              '            line(setup.endurance_hours > 0 ? std::to_string(setup.endurance_hours) + " hours endurance"\n'
+              '                                           : std::to_string(setup.laps) + (setup.laps == 1 ? " lap" : " laps"));\n')
+
+          # Starting the custom race hands its choice to the same endurance feature Options
+          # sets (the race screen reads it from there), so both stay in step.
+          after(q, '            LOG_INFO("Quick race: custom race at %s, %d laps, %s and %d opponents, the player %d", q.course.c_str(), q.laps, q.car.c_str(), n, s.grid_slots[0] + 1);\n',
+              '            {\n'
+              '                settings::Video v = app.video();\n'
+              '                v.endurance_hours = custom_.endurance_hours;\n'
+              '                app.set_video(v);\n'
+              '            }\n')
+          CUSTOMENDURANCE
       - name: Kunci tanda tangan tetap (biar APK bisa di-update)
         run: |
           mkdir -p "$HOME/.android"
