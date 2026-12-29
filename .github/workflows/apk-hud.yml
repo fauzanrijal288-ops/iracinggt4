@@ -32,6 +32,15 @@ jobs:
           assert t.count(old) == 1, old
           open(f, 'w').write(t.replace(old, 'if (net_ || (shown_race_ && replaying_)) label_cars(cars, pose, rect);'))
           ADAPT
+      - name: Sesuaikan setting 60 fps dengan 1.2.0
+        run: |
+          python3 <<'FPS'
+          f = 'src/gt4r/settings/video.cpp'
+          t = open(f).read()
+          old = 'v.limit_60fps = true,'
+          assert t.count(old) == 1, old
+          open(f, 'w').write(t.replace(old, 'v.frame_rate_target = gt3r::render::FrameRateTarget::Fps60,'))
+          FPS
       - name: HUD gaya CMRT
         run: |
           python3 <<'CMRT'
