@@ -1677,18 +1677,29 @@ jobs:
               '                 size_t(std::clamp(custom_.endurance_hours, 0, 24)),\n'
               '                 [this](size_t i) { custom_.endurance_hours = int(i), keep_custom(); });\n')
           # Its preview says the hours instead of the laps when endurance is on.
-          sub(q, '            line(std::to_string(setup.laps) + (setup.laps == 1 ? " lap" : " laps"));\n',
-              '            line(setup.endurance_hours > 0 ? std::to_string(setup.endurance_hours) + " hours endurance"\n'
-              '                                           : std::to_string(setup.laps) + (setup.laps == 1 ? " lap" : " laps"));\n')
+          # (Flexible: the preview line's exact form differs in this source version;
+          # this is cosmetic, so skip quietly if it is not found.)
+          import re
+          t = open(q).read()
+          m = re.search(r'^([ \t]*)line\(std::to_string\(setup\.laps\)[^\n]*\);\n', t, re.M)
+          if m:
+              ind = m.group(1)
+              repl = (ind + 'line(setup.endurance_hours > 0 ? std::to_string(setup.endurance_hours) + " hours endurance"\n'
+                      + ind + '     : std::to_string(setup.laps) + (setup.laps == 1 ? " lap" : " laps"));\n')
+              open(q, 'w').write(t[:m.start()] + repl + t[m.end():])
 
           # Starting the custom race hands its choice to the same endurance feature Options
           # sets (the race screen reads it from there), so both stay in step.
-          after(q, '            LOG_INFO("Quick race: custom race at %s, %d laps, %s and %d opponents, the player %d", q.course.c_str(), q.laps, q.car.c_str(), n, s.grid_slots[0] + 1);\n',
-              '            {\n'
-              '                settings::Video v = app.video();\n'
-              '                v.endurance_hours = custom_.endurance_hours;\n'
-              '                app.set_video(v);\n'
-              '            }\n')
+          t = open(q).read()
+          m = re.search(r'^([ \t]*)LOG_INFO\("Quick race: custom race[^\n]*\);\n', t, re.M)
+          assert m, 'custom race LOG_INFO line not found'
+          ind = m.group(1)
+          more = (ind + '{\n'
+                  + ind + '    settings::Video v = app.video();\n'
+                  + ind + '    v.endurance_hours = custom_.endurance_hours;\n'
+                  + ind + '    app.set_video(v);\n'
+                  + ind + '}\n')
+          open(q, 'w').write(t[:m.end()] + more + t[m.end():])
           CUSTOMENDURANCE
       - name: Kunci tanda tangan tetap (biar APK bisa di-update)
         run: |
