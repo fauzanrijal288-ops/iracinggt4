@@ -10,7 +10,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: sxdot/GT4-SpecII-Revisited
-          ref: f9662927935b54a93d87dc8226e2b864c9305123 # GT4 R-Spec 1.1.1
+          ref: 299442d7978699b017c05b54412c26db28a913fd # GT4 R-Spec 1.2.0-rc1
           submodules: recursive
       - name: Sesuaikan dengan kode R-Spec
         run: |
@@ -740,7 +740,7 @@ jobs:
 
           # The new display in replays too (with the replay's Screen Display on; off stays bare).
           # (after the replay's plate is set up, so it can still be drawn)
-          spot = '    impl_->draw_map(s);\n    impl_->draw_top(s);\n    draw_plate();\n'
+          spot = '    if (mod) {\n        impl_->draw_mod(s);\n'
           sub(c, spot, '''    if (s.replay && !s.bspec && !s.license) {
                   edge.reset();
                   impl_->draw_words(s);
@@ -749,6 +749,9 @@ jobs:
                   return;
               }
           ''' + spot)
+          # GT7 style or a mod HUD chosen in Options is shown in place of ours.
+          sub(c, 'if (!s.replay && !s.bspec && !s.license) { // the sim-style display',
+              'if (!s.replay && !s.bspec && !s.license && !s.gt7 && !(s.mod && !impl_->mod_id.empty())) { // the sim-style display')
           # Sectors are not timed in a replay.
           sub(c, 'const long long ms = s.sector_ms[i];', 'if (s.replay) break;\n            const long long ms = s.sector_ms[i];')
 
@@ -899,15 +902,13 @@ jobs:
                       text(small, x + 138, y + 13, white, b, kEndsAtPen);
                   }
                   const bool final_lap = s.laps > 1 && s.lap >= s.laps;
-                  box(x + 144, y, 123, 19, s.formation || s.yellow ? gold : final_lap ? pure : green);
+                  box(x + 144, y, 123, 19, s.yellow ? gold : final_lap ? pure : green);
                   if (s.finished) {
                       for (int col = 0; col < 16; ++col)
                           for (int row = 0; row < 3; ++row)
                               box(x + 144 + 7.6875f * float(col), y + 19.0f / 3 * float(row), 7.6875f, 19.0f / 3, (col + row) % 2 ? ink : pure);
                       box(x + 175, y + 3, 61, 13, ink);
                       text(small, x + 205.5f, y + 13, white, "FINISH", kCentered);
-                  } else if (s.formation) {
-                      text(small, x + 205.5f, y + 13, black, "FORMATION", kCentered);
                   } else if (s.yellow) {
                       std::string flag = "YELLOW FLAG";
                       for (int i = 0; i < 3; ++i)
@@ -1192,7 +1193,7 @@ jobs:
           sub(r, 'if (panel_ && hud_ && !results_shown()) hud_->draw_movie(*monitor_movie_, *panel_);\n', '\n')
 
           # B-spec draws the new display; of the game's own, only the help strip stays.
-          spot = '    impl_->draw_map(s);\n    impl_->draw_top(s);\n    draw_plate();\n'
+          spot = '    if (mod) {\n        impl_->draw_mod(s);\n'
           sub(c, spot, '''    if (s.bspec && !s.replay) {
                   edge.reset();
                   impl_->draw_words(s);
@@ -1234,57 +1235,295 @@ jobs:
                   }
           ''')
           SUARA
-      - name: Lap formasi (rolling start 80 km/h)
+      - name: Layar Results gaya baru
         run: |
-          python3 <<'FORMASI'
+          python3 <<'HASIL'
           def sub(f, old, new):
               t = open(f).read()
               assert t.count(old) == 1, (f, old, t.count(old))
               open(f, 'w').write(t.replace(old, new))
 
           h = 'src/gt4r/app/race_hud.h'
+          c = 'src/gt4r/app/race_hud.cpp'
           r = 'src/gt4r/app/screen_race.cpp'
-          fh = 'src/gt4r/race/race_flow.h'
-          fc = 'src/gt4r/race/race_flow.cpp'
-          sc = 'src/gt4r/race/race_start.cpp'
-          sub(h, 'bool pit_command = false;', 'bool pit_command = false;\n    bool formation = false; // the formation lap')
-          sub(fh, '    bool player_clock = false;\n', '    bool player_clock = false;\n    bool formation = false; // a whole lap behind the line before the start\n')
-          # During the formation lap every car is behind the line: the one furthest along leads.
-          sub(fc, 'cars_[i].counter == 0 && c.course_v > setup_.lap_length * 0.5f ?', 'cars_[i].counter == 0 && !setup_.formation && c.course_v > setup_.lap_length * 0.5f ?')
-          # The start's places: a distance below -50000 is a formation lap's (-100000 the last car, plus its metres ahead of it).
-          sub(sc, '        int d = p.start.distance;\n', '''        int d = p.start.distance;
-                  if (d <= -50000) d = lap > 600.0f ? d + 100000 - (int(lap) - 25) : d + 100000 - 400;
-          ''')
+          sub(h, '    void draw_strip(const std::string& words);', '''    struct ResultLine {
+                  std::string name, time, best;
+                  int place = 0, moved = 0;
+                  bool me = false, fastest = false;
+              };
+              void draw_result_table(const std::vector<ResultLine>& rows, int laps);
+              void draw_strip(const std::string& words);''')
 
-          sub(r, '    int start_kind = 0;        // a rolling start', '    bool formation = false;    // a formation lap before the start\n    int start_kind = 0;        // a rolling start')
-          sub(r, '        fs.start_seconds = setup_.start_seconds;\n', '        fs.start_seconds = setup_.start_seconds;\n        fs.formation = setup_.formation;\n')
-          # No opening cameras on the formation lap: the player's view, and CAM changes it.
-          sub(r, '    bool opening_tv() const {\n', '    bool opening_tv() const {\n        if (setup_.formation) return false;\n')
+          mark = 'void RaceHud::draw_strip(const std::string& words) {'
+          sub(c, mark, '''void RaceHud::draw_result_table(const std::vector<ResultLine>& rows, int laps) {
+              Impl& m = *impl_;
+              const auto tiny = m.font("hn_20R", 50, 1), small = m.font("hn_20R", 66, 1), mid = m.font("hn_20R", 95, 1);
+              constexpr u32 white = 0x80C8C8C8u, grey = 0x80909090u, black = 0x80101010u, amber = 0x8020B8FFu, violet = 0x80FF78C8u;
+              auto box = [&](float x, float y, float w, float h, u8 red, u8 green, u8 blue, float a) { m.quad(x, y, w, h, red, green, blue, a); };
+              auto text = [&](const FontSpec& f, float x, float y, u32 color, const std::string& words, int flags = 0) { m.draw_text(f, x, y, flags, color, 1.0f, words); };
+              const float x0 = 50, x1 = 590, top = 56;
 
-          # Ordinary races (not online, tests, missions, time trials, battles) start with a formation lap at 80 km/h.
-          sub(r, '        try {\n            load_test(app, setup_, menus_', '''        {
-                      const std::string kind = sequence_.empty() ? setup_.sequence : sequence_;
-                      setup_.formation = (kind == "single_race" || kind == "championship" || kind == "solo_event") && !setup_.qualify && !setup_.online && !setup_.shown_race &&
-                                         !setup_.start_given && !setup_.demo_run && !setup_.world_record && !demo_ && !saved_replay_ && setup_.skip == 0 && setup_.cars > 1 && setup_.laps > 0;
-                      if (setup_.formation) {
-                          setup_.start = race::StartType::Rolling, setup_.start_speed = 80 / 3.6f;
-                          setup_.start_back = 100000, setup_.start_spacing = 16, setup_.start_kind = 0;
-                      }
+              box(x0, top, x1 - x0, 26, 0, 0, 0, 0.85f);
+              text(mid, x0 + 10, top + 19, white, "RACE RESULTS");
+              if (laps > 0) text(small, x0 + 170, top + 18, grey, std::to_string(laps) + (laps == 1 ? " lap" : " laps"));
+              for (int i = 0; i < 12; ++i) // the chequered flag
+                  for (int j = 0; j < 4; ++j) {
+                      const u8 v = (i + j) % 2 ? 12 : 245;
+                      box(x1 - 78 + 6.5f * float(i), top + 6.5f * float(j), 6.5f, 6.5f, v, v, v, 1);
                   }
-                  try {
-                      load_test(app, setup_, menus_''')
+              box(x0, top + 27, x1 - x0, 16, 30, 30, 34, 0.92f);
+              text(tiny, x0 + 18, top + 38, grey, "Pos", kCentered);
+              text(tiny, x0 + 104, top + 38, grey, "Car");
+              text(tiny, x0 + 350, top + 38, grey, "+/-", kCentered);
+              text(tiny, x0 + 425, top + 38, grey, "Best lap", kCentered);
+              text(tiny, x1 - 10, top + 38, grey, "Time / Gap", kEndsAtPen);
 
-          # The engineer: no sector calls on the formation lap; its own words at its start and at the green flag.
+              float y = top + 45;
+              for (size_t i = 0; i < rows.size(); ++i) {
+                  const ResultLine& c = rows[i];
+                  const u32 tone = c.me ? amber : white;
+                  if (c.me) box(x0, y, x1 - x0, 30, 80, 72, 46, 0.93f);
+                  else if (i % 2) box(x0, y, x1 - x0, 30, 0, 0, 0, 0.84f);
+                  else box(x0, y, x1 - x0, 30, 26, 26, 30, 0.9f);
+                  if (c.me) box(x0 + 8, y + 6, 20, 18, 255, 200, 40, 1);
+                  else box(x0 + 8, y + 6, 20, 18, 245, 245, 245, 1);
+                  text(small, x0 + 18, y + 20, black, std::to_string(c.place), kCentered);
+                  std::string name = c.name;
+                  if (name.size() > 34) {
+                      size_t n = 34;
+                      while (n > 0 && (name[n] & 0xC0) == 0x80) --n;
+                      name.resize(n);
+                  }
+                  text(small, x0 + 104, y + 20, tone, name);
+                  if (c.fastest) {
+                      box(x0 + 314, y + 8, 18, 14, 170, 60, 255, 1);
+                      text(tiny, x0 + 323, y + 19, white, "FL", kCentered);
+                  }
+                  if (c.moved != 0) {
+                      const float cx = x0 + 344, cy = y + 15, up = c.moved > 0 ? 1.0f : -1.0f;
+                      const u8 red = c.moved > 0 ? 30 : 245, green = c.moved > 0 ? 220 : 70, blue = c.moved > 0 ? 100 : 70;
+                      m.triangles({Impl::vertex(cx - 5, cy + 3 * up, red, green, blue, 1), Impl::vertex(cx, cy - 4 * up, red, green, blue, 1),
+                                   Impl::vertex(cx + 5, cy + 3 * up, red, green, blue, 1)});
+                      text(small, x0 + 353, y + 20, white, std::to_string(c.moved > 0 ? c.moved : -c.moved));
+                  } else {
+                      text(small, x0 + 350, y + 20, grey, "-", kCentered);
+                  }
+                  text(small, x0 + 425, y + 20, c.fastest ? violet : tone, c.best, kCentered);
+                  text(small, x1 - 10, y + 20, tone, c.time, kEndsAtPen);
+                  y += 31;
+              }
+
+              box(x0, y + 1, x1 - x0, 20, 0, 0, 0, 0.85f);
+              for (const ResultLine& c : rows)
+                  if (c.fastest) {
+                      text(tiny, x0 + 10, y + 15, grey, "Fastest lap:");
+                      text(tiny, x0 + 80, y + 15, violet, c.name + "   " + c.best);
+                      break;
+                  }
+              for (const ResultLine& c : rows)
+                  if (c.me) {
+                      text(tiny, x1 - 10, y + 15, amber, "Started P" + std::to_string(c.place + c.moved) + "   Finished P" + std::to_string(c.place), kEndsAtPen);
+                      break;
+                  }
+          }
+
+          ''' + mark)
+
+          # The game's results page runs on unseen (its buttons and sounds work); ours is drawn from 3 s after the finish.
+          # License tests and a championship's points pages stay the game's.
+          old = '''            if (result_ && hud_) {
+                          // The rows' car icons'''
+          sub(r, old, '''            const int since = result_ && !is_license(sequence_) ? race_->flow().steps_since_player_finish() : 0;
+                      const bool own_table = result_ && hud_ && !is_license(sequence_) && points_phase_ == 0 && !race_->board().rows().empty() &&
+                                             (since < 0 || since >= 3 * race_->steps_a_second());
+                      if (own_table) {
+                          const auto& rows = race_->board().rows();
+                          const int mine = race_->board().player_row();
+                          auto best_of = [&](int car) { return car >= 0 ? race_->flow().car(size_t(car)).best_lap_ms : -1; };
+                          s64 fastest = -1;
+                          for (const auto& row : rows)
+                              if (const s64 b = best_of(row.car); b > 0 && (fastest < 0 || b < fastest)) fastest = b;
+                          std::vector<RaceHud::ResultLine> lines;
+                          std::vector<RaceWorld::Icon> icons;
+                          for (size_t i = 0; i < rows.size(); ++i) {
+                              // (a big field: the first ten, and the player's row)
+                              if (rows.size() > 11 && i >= 10 && int(i) != mine) continue;
+                              const int car = rows[i].car;
+                              RaceHud::ResultLine line;
+                              line.place = int(i) + 1;
+                              line.me = int(i) == mine;
+                              line.time = rows[i].time;
+                              const s64 b = best_of(car);
+                              line.best = b > 0 ? race::format_lap_time(b) : std::string("-");
+                              line.fastest = b > 0 && b == fastest;
+                              if (car >= 0) {
+                                  line.name = race_->car_short_name(size_t(car));
+                                  line.moved = race_->grid_place(size_t(car)) + 1 - line.place;
+                                  icons.push_back({size_t(car), 118.0f, 116.0f + 31.0f * float(lines.size()), 1.0f});
+                              }
+                              lines.push_back(std::move(line));
+                          }
+                          hud_->draw_result_table(lines, race_->laps());
+                          race_->draw_icons(ui, RaceHud::canvas(), icons);
+                          result_rows_up_ = true;
+                      } else if (result_ && hud_) {
+                          // The rows' car icons''')
+          HASIL
+      - name: Lap formasi 2 baris (tombol di Options)
+        run: |
+          python3 <<'FORMASI'
+          def sub(f, old, new):
+              t = open(f).read()
+              assert t.count(old) == 1, (f, old, t.count(old))
+              open(f, 'w').write(t.replace(old, new))
+          def after(f, mark, more): sub(f, mark, mark + more)
+          def before(f, mark, more): sub(f, mark, more + mark)
+
+          vh, vc = 'src/gt4r/settings/video.h', 'src/gt4r/settings/video.cpp'
+          opt = 'src/gt4r/app/screen_settings.cpp'
+          dh, dc = 'src/gt4r/sim/ai/drivers.h', 'src/gt4r/sim/ai/drivers.cpp'
+          wh = 'src/gt4r/app/race_world.h'
+          fh, fc = 'src/gt4r/race/race_flow.h', 'src/gt4r/race/race_flow.cpp'
+          h, c = 'src/gt4r/app/race_hud.h', 'src/gt4r/app/race_hud.cpp'
+          r = 'src/gt4r/app/screen_race.cpp'
+
+          # The switch: Options, "Formation lap" (config.ini [video] formation_lap, off to begin with).
+          after(vh, '    std::string race_display_mod; // (Mod: the HUD, race::ModHud::id; else empty)\n', '    bool formation_lap = false; // ours\n')
+          after(vc, '    v.show_fps = flag(c, "show_fps", v.show_fps);\n', '    v.formation_lap = flag(c, "formation_lap", v.formation_lap);\n')
+          after(vc, '    on_off("show_fps", show_fps, was.show_fps);\n', '    on_off("formation_lap", formation_lap, was.formation_lap);\n')
+          before(opt, '        rows_.choice("Frame rate counter"', '        rows_.choice("Formation lap", {"Off", "On"}, v.formation_lap, [set](size_t i) { set([&](auto& n) { n.formation_lap = i == 1; }); });\n')
+
+          # The computer drivers: one lap in two columns before the race is on.
+          after(dh, '    bool standing_start = true;', ' bool formation = false; //')
+          before(dh, '    bool hold_rolling(size_t car);', '    bool forming() const { return forming_; }\n')
+          after(dh, '    u8 limit_player_ = 0, limit_computer_ = 0;', '''
+              bool forming_ = false, formation_armed_ = false;
+              std::vector<float> form_s_, form_at_; // each car's distance along the lap; from the line, unwrapped
+              std::vector<size_t> form_order_;      // the cars by their places in the formation
+              std::vector<int> form_slot_;          // each car's place in it
+              float form_side_ = -1.5f;             // the first column's metres from the line, + right
+              void formation_step();
+              void formation_drive(Driver& d, race::CarInput& in);''')
+
+          before(dc, 'void Field::step(Session& session, std::span<race::CarInput> inputs, int keep, u32 count) {', '''// Arranged during the start's countdown; on until the first car has done a lap and is back at the line.
+          void Field::formation_step() {
+              const size_t n = drivers_.size();
+              const float lap = lines_.lap();
+              if (!pace_.formation || n < 2 || !(lap > 0)) return;
+              for (const auto& d : drivers_)
+                  if (!d) return;
+              if (hold_count_ > 0) {
+                  if (formation_armed_) return;
+                  formation_armed_ = forming_ = true;
+                  form_s_.resize(n), form_at_.resize(n), form_order_.resize(n), form_slot_.resize(n);
+                  for (size_t i = 0; i < n; ++i) {
+                      const float s = course_s(i).host();
+                      form_s_[i] = s, form_at_[i] = s > lap * 0.5f ? s - lap : s, form_order_[i] = i;
+                  }
+                  std::stable_sort(form_order_.begin(), form_order_.end(), [&](size_t a, size_t b) { return form_at_[a] > form_at_[b]; });
+                  for (size_t k = 0; k < n; ++k) form_slot_[form_order_[k]] = int(k);
+                  // The first two keep the sides they stand on.
+                  const ex::Car &a = session_->record(form_order_[0]), &b = session_->record(form_order_[1]);
+                  const float across = (a.pos.x.host() - b.pos.x.host()) * b.lat.x.host() + (a.pos.y.host() - b.pos.y.host()) * b.lat.y.host();
+                  form_side_ = across > 0 ? 1.5f : -1.5f;
+                  return;
+              }
+              if (!forming_) return;
+              float front = -lap;
+              for (size_t i = 0; i < n; ++i) {
+                  const float s = course_s(i).host();
+                  float moved = s - form_s_[i];
+                  if (moved < -lap * 0.5f) moved += lap;
+                  else if (moved > lap * 0.5f) moved -= lap;
+                  form_s_[i] = s, form_at_[i] += moved;
+                  front = std::max(front, form_at_[i]);
+              }
+              if (front >= lap) forming_ = false;
+          }
+
+          // Each car's pedals to hold its place: rows 9.5 m apart, the second column half a car behind the first; the
+          // first car at 70 km/h so the others (at most 80) can close up.
+          void Field::formation_drive(Driver& d, race::CarInput& in) {
+              const size_t i = d.car;
+              if (i >= form_slot_.size()) return;
+              if (d.state != 0) { // (getting out of trouble: its driver's way, gently)
+                  in.throttle = std::min(in.throttle, 0.4f);
+                  return;
+              }
+              const int slot = form_slot_[i];
+              const float speed = session_->record(i).speed.host();
+              float want = 70 / 3.6f;
+              if (slot > 0) {
+                  const size_t first = form_order_[0];
+                  const float err = form_at_[first] - (float(slot / 2) * 9.5f + float(slot % 2) * 2.25f) - form_at_[i];
+                  want = std::clamp(session_->record(first).speed.host() + 0.5f * err, 0.0f, 80 / 3.6f);
+              }
+              if (slot >= 2) { // (never into the car ahead in its column)
+                  const size_t ahead = form_order_[size_t(slot - 2)];
+                  if (form_at_[ahead] - form_at_[i] - 4.5f < 2.5f) want = std::min(want, std::max(0.0f, session_->record(ahead).speed.host() - 1.0f));
+              }
+              want = std::min(want, std::max(std::min(d.v_cur.host(), d.v_next.host()), 8.0f)); // (the corners' speeds)
+              const float dv = want - speed;
+              float throttle = std::clamp(0.22f + 0.22f * dv, 0.0f, 0.7f);
+              float brake = dv < -1.0f ? std::clamp((-dv - 1.0f) * 0.15f, 0.0f, 0.8f) : 0.0f;
+              if (want < 0.5f) brake = std::max(brake, 0.4f);
+              if (brake > 0) throttle = 0;
+              in.throttle = throttle, in.brake = brake, in.reverse = false;
+              d.applied_throttle = throttle;
+          }
+
+          ''')
+          after(dc, '    hold_count_ = count;\n', '    formation_step();\n')
+          after(dc, '// (F +0x466: the B-spec car 1)\n    in.shift_lock = u8(d.shift_lock);\n', '    if (forming_ && hold_count_ == 0) formation_drive(d, in);\n')
+          # (the player's car is driven too while it lasts)
+          sub(dc, 'return (d.control == 0 && d.kind == 0) || int(d.car) == keep;', 'return !forming_ && ((d.control == 0 && d.kind == 0) || int(d.car) == keep);')
+          sub(dc, 'if (d.control == 0 && (d.kind == 0 || c.hold != 0)) return;', 'if (!forming_ && d.control == 0 && (d.kind == 0 || c.hold != 0)) return;')
+          sub(dc, 'if ((d.control == 1 || d.control == 2 || d.kind != 0) && slew) steer_to(d, tgt);', 'if ((forming_ || d.control == 1 || d.control == 2 || d.kind != 0) && slew) steer_to(d, tgt);')
+          after(dc, '    if (d.line < 0) return;\n', '''    if (forming_ && d.state == 0 && d.line != CourseLines::kMain) request_line(d, CourseLines::kMain, true);
+          ''')
+          before(dc, '    d.aim_x = c.pos.x + ax, d.aim_y = c.pos.y + ay;\n', '''    if (forming_ && d.state == 0 && d.car < form_slot_.size()) { // its column, in place of the racing offset
+                  if (t.offset_flags) ax = ax - d.offset * c.lat.x, ay = ay - d.offset * c.lat.y;
+                  d.offset = F(form_slot_[d.car] % 2 ? -form_side_ : form_side_);
+                  ax = ax + d.offset * c.lat.x;
+                  ay = ay + d.offset * c.lat.y;
+              }
+          ''')
+          sub(dc, 'if (!band_.on || n == 0) return;', 'if (!band_.on || n == 0 || forming_) return;')
+          sub(dc, 'if (5000 + 100 * rank < s32(clock_ / 3) && !pace_.strip) traffic(d);', 'if (!forming_ && 5000 + 100 * rank < s32(clock_ / 3) && !pace_.strip) traffic(d);')
+          after(wh, '    bool computer_drivers() const { return field_ != nullptr; }\n', '    bool forming() const { return field_ && field_->forming(); }\n')
+
+          # The laps: one more for the formation, not counted on the display and without a lap time.
+          after(fh, '    bool player_clock = false;\n', '    bool formation = false; // the first lap is the formation lap\n')
+          sub(fc, 'const int lap = std::max(1, r.laps_done + 1);\n    return setup_.laps > 0 ? std::min(lap, setup_.laps) : lap;',
+              'const int lap = std::max(1, r.laps_done + (setup_.formation ? 0 : 1));\n    return setup_.laps > 0 ? std::min(lap, setup_.laps - (setup_.formation ? 1 : 0)) : lap;')
+          after(fc, '    r.laps_done += 1;\n    r.line_ms = t;\n', '    if (setup_.formation && old == 1) {\n        r.base_ms = t;\n        return;\n    }\n')
+
+          # The race: ordinary offline races alone.
+          after(r, '    int start_kind = 0;        // a rolling start\'s kind (3 a free run\'s; 0 by its distance)\n', '    bool formation = false;    // ours: a formation lap first\n')
+          after(r, '        ws.pace.random_spread = setup.conductor == race::Conductor::Other;\n', '''        setup_.formation = app.video().formation_lap && (setup.sequence == "single_race" || setup.sequence == "championship" || setup.sequence == "solo_event") &&
+                             !setup.qualify && !setup.online && !setup.shown_race && !setup.demo_run && !setup.world_record && !setup.auto_drive && setup.skip == 0 &&
+                             setup.cars > 1 && setup.laps > 0 && setup.start != race::StartType::Rolling && setup.start != race::StartType::Moving &&
+                             setup.start != race::StartType::None && !(app.db() && app.db()->prologue());
+                  ws.pace.formation = setup_.formation;
+          ''')
+          sub(r, '        fs.laps = setup_.laps;\n', '        fs.formation = setup_.formation;\n        fs.laps = setup_.laps + (setup_.formation ? 1 : 0);\n')
+          # CAM works at once (no opening TV cameras).
+          after(r, '    bool opening_tv() const {\n', '        if (setup_.formation) return false;\n')
+          sub(r, 'auto_drive = auto_drive || flow_.player_finished() || handing_over();', 'auto_drive = auto_drive || flow_.player_finished() || handing_over() || world_->forming();')
+
+          # The display and the engineer.
+          after(h, 'bool bs_panel = false;', ' bool formation = false; //')
+          sub(c, 'box(x + 144, y, 123, 19, s.yellow ? gold : final_lap ? pure : green);', 'box(x + 144, y, 123, 19, s.formation || s.yellow ? gold : final_lap ? pure : green);')
+          sub(c, '} else if (s.yellow) {\n            std::string flag = "YELLOW FLAG";', '} else if (s.formation) {\n            text(small, x + 205.5f, y + 13, black, "FORMATION", kCentered);\n        } else if (s.yellow) {\n            std::string flag = "YELLOW FLAG";')
           sub(r, 'const bool voice = !replaying_ && !watched_ && !menu_scene_ && target == 0 && !engineer_finished;',
-              'const bool voice = !replaying_ && !watched_ && !menu_scene_ && target == 0 && !engineer_finished && !(setup_.formation && handing_over());')
+              'const bool voice = !replaying_ && !watched_ && !menu_scene_ && target == 0 && !engineer_finished && !world_->forming();')
           sub(r, 'if (!replaying_ && !watched_ && !menu_scene_ && target == 0 && target < cars.size()) {',
-              'if (!replaying_ && !watched_ && !menu_scene_ && target == 0 && target < cars.size() && !(setup_.formation && handing_over())) {')
-          mark = '        h.help = bspec_help_;\n'
-          sub(r, mark, mark + '''        h.formation = setup_.formation && !replaying_ && !menu_scene_ && handing_over();
+              'if (!replaying_ && !watched_ && !menu_scene_ && target == 0 && target < cars.size() && !world_->forming()) {')
+          after(r, '        h.help = bspec_help_;\n', '''        h.formation = !replaying_ && !menu_scene_ && world_->forming();
                   {
                       static bool was = false;
                       if (h.formation && !was) spotter_say("+Formation lap. Hold your position.");
-                      else if (!h.formation && was && !replaying_ && flow_.steps_since_start() >= 0) spotter_say("Green, green, green!");
+                      else if (!h.formation && was && !replaying_) spotter_say("+Green, green, green!");
                       was = h.formation;
                   }
           ''')
