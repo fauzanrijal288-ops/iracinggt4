@@ -502,7 +502,7 @@ jobs:
               // A change of place, once it has held for 1.5 seconds: the new car ahead.
               const Uint64 ms = SDL_GetTicks();
               if (n.place != e.seen_place) e.seen_place = n.place, e.changed = ms;
-              if (racing && e.seen_place != e.said_place && ms - e.changed > 300) {
+              if (racing && e.seen_place != e.said_place && ms - e.changed > 600) {
                   e.said_place = e.seen_place;
                   std::string words = "+Position " + std::to_string(n.place) + ".";
                   words += n.place == 1 ? std::string(" You are leading.") : ahead;
@@ -561,13 +561,13 @@ jobs:
         run: |
           set -e
           base=https://github.com/k2-fsa/sherpa-onnx/releases/download
-          name=vits-piper-en_GB-northern_english_male-medium
+          name=vits-piper-en_GB-alan-medium
           mkdir -p android/app/libs android/app/src/main/assets/engineer-voice
           curl -sSLf --retry 3 -o android/app/libs/sherpa-onnx.aar $base/v1.12.21/sherpa-onnx-1.12.21.aar
           curl -sSLf --retry 3 -o /tmp/voice.tar.bz2 $base/tts-models/$name-int8.tar.bz2
           tar xjf /tmp/voice.tar.bz2 -C /tmp
           v=android/app/src/main/assets/engineer-voice
-          cp /tmp/$name-int8/en_GB-northern_english_male-medium.onnx $v/model.onnx
+          cp /tmp/$name-int8/en_GB-alan-medium.onnx $v/model.onnx
           cp /tmp/$name-int8/tokens.txt /tmp/$name-int8/MODEL_CARD $v/
           cp -r /tmp/$name-int8/espeak-ng-data $v/
           # only English is spoken: the other languages' dictionaries go
@@ -607,7 +607,7 @@ jobs:
           import java.io.OutputStream;
           import java.util.concurrent.LinkedBlockingQueue;
 
-          /** The engineer's voice, carried in the APK (Piper "northern_english_male" through sherpa-onnx). */
+          /** The engineer's voice, carried in the APK (Piper "alan" through sherpa-onnx). */
           public final class Spotter {
               private static final LinkedBlockingQueue<String> queue = new LinkedBlockingQueue<>();
               private static volatile int cut; // counts the calls that interrupt
@@ -632,7 +632,7 @@ jobs:
               private static void run(Context app) {
                   try {
                       File dir = new File(app.getFilesDir(), "engineer-voice");
-                      File done = new File(dir, "done-2");
+                      File done = new File(dir, "done-3");
                       if (!done.exists()) {
                           delete(dir); // an earlier build's bigger copy
                           copy(app.getAssets(), "engineer-voice", dir);
